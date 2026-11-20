@@ -83,4 +83,26 @@ public class WebOidcClientNonceTest {
       Assertions.assertTrue(exception.getMessage().contains("nonce in id token does not match"));
     }
   }
+
+  @Test
+  void testVerifyTokenDisabled_MismatchedNonce() throws Exception {
+    String config =
+        Resources.toString(
+            Resources.getResource("dev/sigstore/oidc/server/config-bad-nonce.json"),
+            StandardCharsets.UTF_8);
+    server = new MockOAuth2Server(OAuth2Config.Companion.fromJson(config));
+    server.start();
+
+    try (var webClient = new WebClient()) {
+      var oidcClient =
+          WebOidcClient.builder()
+              .setIssuer(Service.of(server.issuerUrl("test-default").uri(), 1))
+              .setBrowser(webClient::getPage)
+              .setVerifyToken(false)
+              .build();
+
+      var token = oidcClient.getIDToken(Map.of());
+      Assertions.assertNotNull(token.getIdToken());
+    }
+  }
 }
