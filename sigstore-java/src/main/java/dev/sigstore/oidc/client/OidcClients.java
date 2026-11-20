@@ -37,10 +37,19 @@ public class OidcClients {
    * ambient token extractors
    */
   public static OidcClients from(Service oidcService) {
+    return from(oidcService, true);
+  }
+
+  /**
+   * The default set of OidcClients for a given signing configuration including any supported
+   * ambient token extractors. {@code verifyToken} controls if the {@link WebOidcClient} verifies
+   * the id token that it obtains.
+   */
+  public static OidcClients from(Service oidcService, boolean verifyToken) {
     return of(
         TokenStringOidcClient.from(EnvTokenProvider.of()),
         GithubActionsOidcClient.builder().build(),
-        WebOidcClient.builder().setIssuer(oidcService).build());
+        WebOidcClient.builder().setIssuer(oidcService).setVerifyToken(verifyToken).build());
   }
 
   private OidcClients(ImmutableList<OidcClient> clients, Map<String, String> env) {

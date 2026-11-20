@@ -61,13 +61,19 @@ public class WebOidcClient implements OidcClient {
   private final String clientId;
   private final String issuer;
   private final BrowserHandler browserHandler;
+  private final boolean verifyToken;
 
   private WebOidcClient(
-      HttpParams httpParams, String issuer, String clientId, BrowserHandler browserHandler) {
+      HttpParams httpParams,
+      String issuer,
+      String clientId,
+      BrowserHandler browserHandler,
+      boolean verifyToken) {
     this.httpParams = httpParams;
     this.clientId = clientId;
     this.issuer = issuer;
     this.browserHandler = browserHandler;
+    this.verifyToken = verifyToken;
   }
 
   public static WebOidcClient.Builder builder() {
@@ -79,6 +85,7 @@ public class WebOidcClient implements OidcClient {
     private String clientId = DEFAULT_CLIENT_ID;
     private Service issuer;
     private BrowserHandler browserHandler = null;
+    private boolean verifyToken = true;
 
     private Builder() {}
 
@@ -116,13 +123,19 @@ public class WebOidcClient implements OidcClient {
       return this;
     }
 
+    /** Whether to verify the signature, issuer, and expiry of the id token, defaults to true. */
+    public Builder setVerifyToken(boolean verifyToken) {
+      this.verifyToken = verifyToken;
+      return this;
+    }
+
     public WebOidcClient build() {
       Preconditions.checkNotNull(issuer);
       BrowserHandler bh =
           browserHandler != null
               ? browserHandler
               : new AuthorizationCodeInstalledApp.DefaultBrowser()::browse;
-      return new WebOidcClient(httpParams, issuer.getUrl().toString(), clientId, bh);
+      return new WebOidcClient(httpParams, issuer.getUrl().toString(), clientId, bh, verifyToken);
     }
   }
 
@@ -191,13 +204,15 @@ public class WebOidcClient implements OidcClient {
       app.authorize("user");
       idTokenString = (String) memStoreFactory.getDataStore("user").get(ID_TOKEN_KEY);
       parsedIdToken = IdToken.parse(jsonFactory, idTokenString);
-      IdTokenVerifier idTokenVerifier =
-          new IdTokenVerifier.Builder()
-              .setIssuer(issuer)
-              .setCertificatesLocation(endpoints.getJwksUri())
-              .build();
-      if (!idTokenVerifier.verifyOrThrow(parsedIdToken)) {
-        throw new OidcException("id token could not be verified");
+      if (verifyToken) {
+        IdTokenVerifier idTokenVerifier =
+            new IdTokenVerifier.Builder()
+                .setIssuer(issuer)
+                .setCertificatesLocation(endpoints.getJwksUri())
+                .build();
+        if (!idTokenVerifier.verifyOrThrow(parsedIdToken)) {
+          throw new OidcException("id token could not be verified");
+        }
       }
 
       // Verify that the nonce in the ID token matches the one we sent
