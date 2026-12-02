@@ -1,6 +1,6 @@
 plugins {
     id("build-logic.kotlin-dsl-published-gradle-plugin")
-    id("build-logic.test-junit5")
+    id("build-logic.test-junit")
 }
 
 description = "Gradle plugin to that automatically signs all Publications in Sigstore"

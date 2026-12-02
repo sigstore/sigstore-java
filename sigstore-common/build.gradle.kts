@@ -15,7 +15,7 @@ dependencies {
 }
 
 forbiddenApis {
-    signaturesFiles = files("$rootDir/config/forbiddenApis-common.txt")
+    signaturesFiles += files("$rootDir/config/forbiddenApis-common.txt")
     suppressAnnotations = setOf("dev.sigstore.common.forbidden.SuppressForbidden")
 }
 

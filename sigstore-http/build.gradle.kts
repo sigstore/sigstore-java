@@ -1,6 +1,6 @@
 plugins {
     id("build-logic.java-published-library")
-    id("build-logic.test-junit5")
+    id("build-logic.test-junit")
     id("build-logic.build-info")
 }
 
@@ -23,8 +23,6 @@ dependencies {
     api(platform("com.google.http-client:google-http-client-bom:2.2.0"))
     api("com.google.http-client:google-http-client-apache-v5")
 
-    testImplementation(platform("org.junit:junit-bom:6.1.3"))
-    testRuntimeOnly("org.junit.jupiter:junit-jupiter-engine")
     testImplementation("org.assertj:assertj-core:3.27.7")
     testImplementation(platform("org.mockito:mockito-bom:5.24.0"))
     testImplementation("org.mockito:mockito-core")
@@ -32,7 +30,7 @@ dependencies {
 }
 
 forbiddenApis {
-    signaturesFiles = files("$rootDir/config/forbiddenApis-http.txt")
+    signaturesFiles += files("$rootDir/config/forbiddenApis-http.txt")
     suppressAnnotations = setOf("dev.sigstore.common.forbidden.SuppressForbidden")
 }
 

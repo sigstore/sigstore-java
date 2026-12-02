@@ -4,7 +4,7 @@ import org.jetbrains.kotlin.gradle.tasks.KotlinJvmCompile
 plugins {
     id("build-logic.kotlin")
     id("build-logic.repositories")
-    id("build-logic.test-junit5")
+    id("build-logic.test-junit")
 }
 
 dependencies {
@@ -13,11 +13,10 @@ dependencies {
     implementation("com.google.guava:guava:33.7.2-jre")
 
     // This is different from typical "testImplementation" dependencies, because
-    // testkit exposes junit5 dependencies in its API (e.g. annotations)
+    // testkit exposes JUnit dependencies in its API (e.g. annotations)
     api(platform("org.junit:junit-bom:6.1.3"))
     api("org.junit.jupiter:junit-jupiter-api")
     api("org.junit.jupiter:junit-jupiter-params")
-    implementation("org.junit.jupiter:junit-jupiter")
     api("org.assertj:assertj-core:3.27.7")
     api(gradleTestKit())
 }

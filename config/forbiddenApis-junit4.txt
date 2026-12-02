@@ -1,0 +1,11 @@
+@defaultMessage Use JUnit Jupiter (org.junit.jupiter.**) instead of JUnit 3/4
+junit.**
+org.junit.*
+org.junit.experimental.**
+org.junit.internal.**
+org.junit.matchers.**
+org.junit.runner.**
+org.junit.runners.**
+org.junit.validator.**
+# Note: org.junit.rules.** is intentionally omitted because okhttp3.mockwebserver.MockWebServer
+# extends org.junit.rules.ExternalResource (and @Rule / @ClassRule are banned via org.junit.* above).

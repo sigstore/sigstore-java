@@ -1,6 +1,6 @@
 plugins {
     id("build-logic.kotlin-dsl-published-gradle-plugin")
-    id("build-logic.test-junit5")
+    id("build-logic.test-junit")
 }
 
 description = "Gradle plugin with the base set of tasks and configurations for Sigstore singing (no signing is done by default)"

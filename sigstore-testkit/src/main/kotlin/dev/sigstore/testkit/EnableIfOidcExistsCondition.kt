@@ -23,12 +23,11 @@ import org.junit.jupiter.api.extension.ConditionEvaluationResult.disabled
 import org.junit.jupiter.api.extension.ConditionEvaluationResult.enabled
 import org.junit.jupiter.api.extension.ExecutionCondition
 import org.junit.jupiter.api.extension.ExtensionContext
-import org.junit.platform.commons.util.AnnotationUtils
+import org.junit.platform.commons.support.AnnotationSupport
 
 class EnableIfOidcExistsCondition : ExecutionCondition {
     override fun evaluateExecutionCondition(context: ExtensionContext): ConditionEvaluationResult {
-        val element = context.element.orElse(null)
-        val provider = AnnotationUtils.findAnnotation(element, EnabledIfOidcExists::class.java)
+        val provider = AnnotationSupport.findAnnotation(context.element, EnabledIfOidcExists::class.java)
             .map { it.provider }.orElse(OidcProviderType.ANY)
 
         return when {
