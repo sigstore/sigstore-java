@@ -24,8 +24,6 @@ import java.security.Signature;
 import org.bouncycastle.jce.provider.BouncyCastleProvider;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.condition.EnabledForJreRange;
-import org.junit.jupiter.api.condition.JRE;
 
 /** VerifiersTest for failure cases, passing cases are handled in {@link SignerTest}. */
 public class VerifiersTest {
@@ -59,7 +57,6 @@ public class VerifiersTest {
   }
 
   @Test
-  @EnabledForJreRange(min = JRE.JAVA_15)
   public void verify_ed448_withoutBcProvider() throws Exception {
     var kp = genKeyPair("ed448");
     var exception =

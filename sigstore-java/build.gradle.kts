@@ -2,7 +2,7 @@ import com.google.protobuf.gradle.id
 
 plugins {
     id("build-logic.java-published-library")
-    id("build-logic.test-junit5")
+    id("build-logic.test-junit")
     id("org.jsonschema2dataclass") version "5.0.0"
     id("com.google.protobuf") version "0.10.1"
 }
@@ -54,7 +54,6 @@ dependencies {
     implementation("com.google.oauth-client:google-oauth-client-java6")
 
     testImplementation(project(":sigstore-testkit"))
-    testImplementation(platform("org.junit:junit-bom:5.14.5"))
 
     testImplementation(platform("org.mockito:mockito-bom:5.24.0"))
     testImplementation("org.mockito:mockito-core")
@@ -121,7 +120,7 @@ jsonSchema2Pojo {
 forbiddenApis {
     // Don't allow sigstore-java developers to directly call JsonFormat.parser(), use our wrapper instead
     // which allows for ignored fields.
-    signaturesFiles =
+    signaturesFiles +=
         files(
             "$rootDir/config/forbiddenApis.txt",
             "$rootDir/config/forbiddenApis-common.txt",

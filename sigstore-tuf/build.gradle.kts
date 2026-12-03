@@ -1,6 +1,6 @@
 plugins {
     id("build-logic.java-published-library")
-    id("build-logic.test-junit5")
+    id("build-logic.test-junit")
 }
 
 description = "The Update Framework (TUF) client implementation for Sigstore Java"
@@ -26,8 +26,6 @@ dependencies {
     implementation("org.bouncycastle:bcpkix-jdk18on:1.86")
     implementation("com.google.guava:guava:33.7.2-jre")
 
-    testImplementation(platform("org.junit:junit-bom:5.14.5"))
-    testRuntimeOnly("org.junit.jupiter:junit-jupiter-engine")
     testImplementation("org.assertj:assertj-core:3.27.7")
 
     testImplementation("com.squareup.okhttp3:mockwebserver:5.5.1")
@@ -36,7 +34,7 @@ dependencies {
 }
 
 forbiddenApis {
-    signaturesFiles = files("$rootDir/config/forbiddenApis-common.txt", "$rootDir/config/forbiddenApis-http.txt")
+    signaturesFiles += files("$rootDir/config/forbiddenApis-common.txt", "$rootDir/config/forbiddenApis-http.txt")
     suppressAnnotations = setOf("dev.sigstore.common.forbidden.SuppressForbidden")
 }
 

@@ -14,7 +14,7 @@ Let us consider an example (see `/sigstore-gradle-sign-base-plugin/build.gradle.
 ```kotlin
 plugins {
     id("build-logic.kotlin-dsl-published-gradle-plugin")
-    id("build-logic.test-junit5")
+    id("build-logic.test-junit")
 }
 
 description = "Gradle plugin with the base set of tasks and configurations for Sigstore singing (no signing is done by default)"
@@ -28,7 +28,7 @@ dependencies {
 ```
 
 It means that we deal with a Gradle plugin written in Kotlin that will be published to Central,
-and which uses JUnit 5 for testing.
+and which uses JUnit for testing.
 
 If you want to see what the logic does, you could open `buildlogic.kotlin-dsl-published-plugin.gradle.kts`
-and `buildlogic.test-junit5.gradle.kts`.
+and `build-logic.test-junit.gradle.kts`.

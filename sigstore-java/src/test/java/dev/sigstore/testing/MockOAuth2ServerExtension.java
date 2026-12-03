@@ -28,7 +28,7 @@ import no.nav.security.mock.oauth2.OAuth2Config;
 import org.junit.jupiter.api.extension.*;
 
 /**
- * Junit5 extension that starts and stops an oauth server. Will write a per test storage item
+ * JUnit extension that starts and stops an oauth server. Will write a per test storage item
  * MOCK_OAUTH_ISSUER, for fulcio to use during initialization.
  */
 public class MockOAuth2ServerExtension

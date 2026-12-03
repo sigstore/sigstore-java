@@ -1,6 +1,6 @@
 plugins {
     id("build-logic.java-published-library")
-    id("build-logic.test-junit5")
+    id("build-logic.test-junit")
     id("build-logic.depends-on-local-sigstore-java-repo")
     id("build-logic.depends-on-local-sigstore-maven-plugin-repo")
     id("org.gradlex.maven-plugin-development") version "1.0.3"
