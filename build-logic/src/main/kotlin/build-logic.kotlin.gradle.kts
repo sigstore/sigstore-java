@@ -3,10 +3,9 @@ import org.jetbrains.kotlin.gradle.tasks.KotlinJvmCompile
 
 plugins {
     id("java-library")
+    id("build-logic.build-params")
     id("build-logic.java")
     id("build-logic.testing")
-    id("com.github.vlsi.gradle-extensions")
-    id("com.github.autostyle")
     kotlin("jvm")
 }
 
@@ -14,11 +13,10 @@ java {
     withSourcesJar()
 }
 
-autostyle {
+spotless {
     kotlin {
-        file("$rootDir/config/licenseHeaderRaw").takeIf { it.exists() }?.let {
-            licenseHeader(it.readText())
-        }
+        target("src/**/*.kt", "src/**/*.gradle.kts")
+        licenseHeaderFile("$rootDir/config/licenseHeader", "[A-Za-z@]")
         trimTrailingWhitespace()
         endWithNewline()
     }

@@ -1,11 +1,13 @@
+import buildlogic.buildJdk
+import buildlogic.configureToolchain
 import buildlogic.filterEolSimple
-import com.github.vlsi.gradle.dsl.configureEach
+import buildlogic.launcherFor
+import buildlogic.testJdk
 
 plugins {
     `java-base`
-    id("com.github.vlsi.gradle-extensions")
+    id("com.diffplug.spotless")
     id("build-logic.build-params")
-    id("build-logic.spotless-base")
     id("build-logic.testing")
     id("build-logic.errorprone")
     id("build-logic.forbidden-apis")
@@ -17,13 +19,24 @@ java {
     }
 }
 
-tasks.configureEach<JavaExec> {
+tasks.withType<JavaExec>().configureEach {
     buildParameters.testJdk?.let {
         javaLauncher.convention(javaToolchains.launcherFor(it))
     }
 }
 
 spotless {
+    kotlinGradle {
+        target("*.gradle.kts") // default target for kotlinGradle
+        ktlint()
+    }
+    format("misc") {
+        target("*.md", ".gitignore", "**/*.yaml")
+
+        trimTrailingWhitespace()
+        leadingTabsToSpaces()
+        endWithNewline()
+    }
     java {
         googleJavaFormat("1.35.0")
         licenseHeaderFile("$rootDir/config/licenseHeader")

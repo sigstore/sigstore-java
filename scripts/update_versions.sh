@@ -17,7 +17,7 @@ calculated_release_version=$(grep "^version=" gradle.properties | cut -d'=' -f2)
 read -r -p "Enter released version [${calculated_release_version}]: " vin
 release_version=${vin:-${calculated_release_version}}
 
-calculated_previous_version=$(grep "sigstore-gradle-sign-plugin" build-logic/publishing/build.gradle.kts | cut -d':' -f3 | cut -d'"' -f1)
+calculated_previous_version=$(grep "sigstore-gradle-sign-plugin" build-logic/build.gradle.kts | cut -d':' -f3 | cut -d'"' -f1)
 read -r -p "Enter previous version [${calculated_previous_version}]: " pvin
 previous_version=${pvin:-${calculated_previous_version}}
 
@@ -39,7 +39,7 @@ fi
 # sed below is probably accepting .'s in versions as regex any chars, but this works for our purposes
 
 # updates to new release version
-sedi "s/\(sigstore-gradle-sign-plugin:\)$previous_version/\1$release_version/" build-logic/publishing/build.gradle.kts
+sedi "s/\(sigstore-gradle-sign-plugin:\)$previous_version/\1$release_version/" build-logic/build.gradle.kts
 sedi "s/\(<version>\)$previous_version/\1$release_version/" sigstore-maven-plugin/README.md
 sedi "s/\(dev.sigstore.sign\") version \"\)$previous_version/\1$release_version/" sigstore-gradle/README.md
 sedi "s/\(sigstore.version.*\)$previous_version/\1$release_version/" examples/hello-world/build.gradle.kts

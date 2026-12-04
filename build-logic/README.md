@@ -30,5 +30,5 @@ dependencies {
 It means that we deal with a Gradle plugin written in Kotlin that will be published to Central,
 and which uses JUnit for testing.
 
-If you want to see what the logic does, you could open `buildlogic.kotlin-dsl-published-plugin.gradle.kts`
-and `build-logic.test-junit.gradle.kts`.
+If you want to see what the logic does, you could open `src/main/kotlin/build-logic.kotlin-dsl-published-gradle-plugin.gradle.kts`
+and `src/main/kotlin/build-logic.test-junit.gradle.kts`.

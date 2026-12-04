@@ -2,7 +2,6 @@
 // https://github.com/github/codeql-action/issues/1855
 
 plugins {
-    id("build-logic.root-build")
     id("com.gradleup.nmcp.aggregation") version "1.6.2"
     // The Kotlin Gradle plugin was loaded multiple times in different subprojects, which is not supported and may break the build.
     `embedded-kotlin` apply false
@@ -14,6 +13,17 @@ val calculatedVersion = property("version") as String + (if (hasProperty("releas
 
 allprojects {
     version = calculatedVersion
+}
+
+// Workaround for https://github.com/diffplug/spotless/issues/3067:
+// Spotless hooks each project's clean task to close its shared FeatureClassLoader cache,
+// which races with spotless* tasks running concurrently in other subprojects under
+// org.gradle.parallel=true.
+val allCleanTasks = subprojects.map { sub -> sub.tasks.named { it == "clean" } }
+subprojects {
+    tasks.named { it.startsWith("spotless") }.configureEach {
+        mustRunAfter(allCleanTasks)
+    }
 }
 
 val parameters = tasks.register("parameters") {
@@ -29,10 +39,6 @@ nmcpAggregation {
         publishingType = "USER_MANAGED"
         publicationName = "sigstore java $version"
     }
-}
-
-repositories {
-    mavenCentral()
 }
 
 dependencies {
