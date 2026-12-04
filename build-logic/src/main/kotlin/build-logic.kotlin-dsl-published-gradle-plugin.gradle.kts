@@ -1,7 +1,17 @@
 plugins {
-    id("java-base")
-    id("org.jetbrains.dokka-javadoc")
+    id("com.gradle.plugin-publish")
     id("build-logic.build-params")
+    id("build-logic.kotlin")
+    id("org.gradle.kotlin.kotlin-dsl") // this is 'kotlin-dsl' without version
+    id("build-logic.reproducible-builds")
+    id("org.jetbrains.dokka-javadoc")
+    id("build-logic.publish-to-central")
+    id("build-logic.depends-on-local-sigstore-java-repo")
+}
+
+tasks.validatePlugins {
+    failOnWarning.set(true)
+    enableStricterValidation.set(true)
 }
 
 java {

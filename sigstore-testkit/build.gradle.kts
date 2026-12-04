@@ -3,7 +3,6 @@ import org.jetbrains.kotlin.gradle.tasks.KotlinJvmCompile
 
 plugins {
     id("build-logic.kotlin")
-    id("build-logic.repositories")
     id("build-logic.test-junit")
 }
 

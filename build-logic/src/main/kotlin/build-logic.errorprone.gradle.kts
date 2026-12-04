@@ -18,7 +18,7 @@ if (!project.hasProperty("skipErrorprone") && buildParameters.enableErrorprone) 
         options.errorprone {
             disableWarningsInGeneratedCode.set(true)
             enable(
-                "PackageLocation"
+                "PackageLocation",
             )
         }
     }

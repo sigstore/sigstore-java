@@ -1,6 +1,14 @@
 plugins {
     id("org.gradlex.build-parameters") version "1.4.5"
-    id("build-logic.kotlin-dsl-gradle-plugin")
+}
+
+tasks.withType<JavaCompile>().configureEach {
+    options.release.set(17)
+}
+
+tasks.validatePlugins {
+    failOnWarning.set(true)
+    enableStricterValidation.set(true)
 }
 
 buildParameters {

@@ -6,10 +6,6 @@ plugins {
     id("com.gradleup.shadow") version "9.6.1"
 }
 
-repositories {
-    mavenCentral()
-}
-
 dependencies {
     implementation(project(":sigstore-java"))
     implementation("info.picocli:picocli:4.7.6")
