@@ -20,6 +20,7 @@ forbiddenApis {
             "jdk-unsafe",
         ),
     )
+    signaturesFiles += files("$rootDir/config/forbiddenApis-bouncycastle.txt")
 }
 
 if (buildParameters.skipForbiddenApis) {

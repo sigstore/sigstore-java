@@ -23,7 +23,8 @@ import org.bouncycastle.util.encoders.Hex;
 public class RsaSigner implements Signer {
 
   // digest padding: https://www.rfc-editor.org/rfc/rfc3447#section-9.2
-  static final byte[] PKCS1_SHA256_PADDING = Hex.decode("3031300d060960864801650304020105000420");
+  static final byte[] PKCS1_SHA256_PADDING =
+      Hex.decodeStrict("3031300d060960864801650304020105000420");
 
   private final KeyPair keyPair;
 

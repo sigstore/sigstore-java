@@ -175,7 +175,8 @@ public class KeylessTest {
 
     var verifier = KeylessVerifier.builder().sigstorePublicDefaults().build();
     var intotoPayload = InTotoPayload.from(result.getDsseEnvelope().get());
-    var artifactDigest = Hex.decode(intotoPayload.getSubject().get(0).getDigest().get("sha256"));
+    var artifactDigest =
+        Hex.decodeStrict(intotoPayload.getSubject().get(0).getDigest().get("sha256"));
     verifier.verify(artifactDigest, result, VerificationOptions.empty());
     checkBundleSerialization(result);
   }
@@ -198,7 +199,8 @@ public class KeylessTest {
 
     var verifier = KeylessVerifier.builder().sigstoreStagingDefaults().build();
     var intotoPayload = InTotoPayload.from(result.getDsseEnvelope().get());
-    var artifactDigest = Hex.decode(intotoPayload.getSubject().get(0).getDigest().get("sha256"));
+    var artifactDigest =
+        Hex.decodeStrict(intotoPayload.getSubject().get(0).getDigest().get("sha256"));
     verifier.verify(artifactDigest, result, VerificationOptions.empty());
     checkBundleSerialization(result);
   }

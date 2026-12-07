@@ -118,7 +118,7 @@ public class KeylessSignerTest {
             KeylessSignerException.class,
             () ->
                 signer.sign(
-                    Hex.decode(
+                    Hex.decodeStrict(
                         "10f26b52447ec6427c178cadb522ce649922ee67f6d59709e45700aa5df68b30")));
     MatcherAssert.assertThat(ex.getMessage(), CoreMatchers.startsWith("Obtained Oidc Token"));
     MatcherAssert.assertThat(
@@ -146,6 +146,7 @@ public class KeylessSignerTest {
     Assertions.assertDoesNotThrow(
         () ->
             signer.sign(
-                Hex.decode("10f26b52447ec6427c178cadb522ce649922ee67f6d59709e45700aa5df68b30")));
+                Hex.decodeStrict(
+                    "10f26b52447ec6427c178cadb522ce649922ee67f6d59709e45700aa5df68b30")));
   }
 }

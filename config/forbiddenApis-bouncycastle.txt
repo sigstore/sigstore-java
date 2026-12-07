@@ -1,0 +1,6 @@
+@ignoreMissingClasses
+@defaultMessage Use org.bouncycastle.util.encoders.Hex#decodeStrict instead to reject whitespace and non-strict hex encodings
+org.bouncycastle.util.encoders.Hex#decode(byte[])
+org.bouncycastle.util.encoders.Hex#decode(byte[],int,int)
+org.bouncycastle.util.encoders.Hex#decode(java.lang.String)
+org.bouncycastle.util.encoders.Hex#decode(java.lang.String,java.io.OutputStream)

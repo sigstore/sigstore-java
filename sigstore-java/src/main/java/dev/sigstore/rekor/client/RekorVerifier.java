@@ -69,7 +69,7 @@ public class RekorVerifier {
 
     byte[] logId;
     try {
-      logId = Hex.decode(entry.getLogID());
+      logId = Hex.decodeStrict(entry.getLogID());
     } catch (DecoderException de) {
       throw new RekorVerificationException("Log entry (logid) is not a valid hex string.", de);
     }
@@ -134,9 +134,9 @@ public class RekorVerifier {
     byte[] expectedRootHash;
     try {
       for (String hash : inclusionProof.getHashes()) {
-        hashes.add(Hex.decode(hash));
+        hashes.add(Hex.decodeStrict(hash));
       }
-      expectedRootHash = Hex.decode(inclusionProof.getRootHash());
+      expectedRootHash = Hex.decodeStrict(inclusionProof.getRootHash());
     } catch (DecoderException e) {
       throw new RekorVerificationException("Inclusion proof contains invalid hex strings", e);
     }
@@ -179,7 +179,8 @@ public class RekorVerifier {
 
     byte[] inclusionRootHash;
     try {
-      inclusionRootHash = Hex.decode(entry.getVerification().getInclusionProof().getRootHash());
+      inclusionRootHash =
+          Hex.decodeStrict(entry.getVerification().getInclusionProof().getRootHash());
     } catch (DecoderException e) {
       throw new RekorVerificationException(
           "Inclusion proof root hash is not a valid hex string", e);

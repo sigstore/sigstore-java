@@ -91,7 +91,7 @@ public class Verifiers {
     else if (keyType.equals("ed25519")) {
       byte[] keyContents;
       try {
-        keyContents = Hex.decode(key.getKeyVal().get("public"));
+        keyContents = Hex.decodeStrict(key.getKeyVal().get("public"));
       } catch (DecoderException e) {
         throw new InvalidKeyException("Could not parse hex encoded ed25519 public key");
       }
