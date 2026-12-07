@@ -284,7 +284,7 @@ public class Updater {
             // about signatures. If for ANY reason (except unparsed keys) we cannot validate a
             // signature, we continue as long as we find enough valid signatures within the
             // threshold. We still warn the user as this could be an indicator of data issues
-            byte[] signatureBytes = Hex.decode(signature.getSignature());
+            byte[] signatureBytes = Hex.decodeStrict(signature.getSignature());
             if (verifiers.newVerifier(key).verify(verificationMaterial, signatureBytes)) {
               goodSigs.add(signature.getKeyId());
             } else {

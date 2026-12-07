@@ -123,7 +123,7 @@ public class RekorVerifierTest {
   @Test
   public void verifyEntry_v1_logIdTimeMismatch() throws Exception {
     var rekorEntry = getV1RekorEntry(entryV1);
-    var logId = Hex.decode(rekorEntry.getLogID());
+    var logId = Hex.decodeStrict(rekorEntry.getLogID());
     var tlog = TransparencyLog.find(trustRoot.getTLogs(), logId).orElseThrow();
     var retiredTlog =
         ImmutableTransparencyLog.builder()

@@ -451,7 +451,7 @@ public class KeylessVerifier {
             subject -> {
               if (subject.getDigest().containsKey(hashName)) {
                 try {
-                  var digestBytes = Hex.decode(subject.getDigest().get(hashName));
+                  var digestBytes = Hex.decodeStrict(subject.getDigest().get(hashName));
                   return Arrays.equals(artifactDigest, digestBytes);
                 } catch (DecoderException de) {
                   // ignore (assume false)
@@ -522,7 +522,7 @@ public class KeylessVerifier {
       // check if the digest over the dsse payload matches the digest in the transparency log entry
       byte[] payloadDigest;
       try {
-        payloadDigest = Hex.decode(rekorDsse.getPayloadHash().getValue());
+        payloadDigest = Hex.decodeStrict(rekorDsse.getPayloadHash().getValue());
       } catch (DecoderException de) {
         throw new KeylessVerificationException(
             "Could not decode hex artifact hash in hashedrekord", de);
