@@ -30,7 +30,7 @@ public interface Key {
   List<String> getKeyIdHashAlgorithms();
 
   /**
-   * A string denoting a public key signature system, such as "rsa", "ed25519", and
+   * A string denoting a public key signature system, such as "rsa", "ed25519", "ecdsa", or legacy
    * "ecdsa-sha2-nistp256".
    */
   @Gson.Named("keytype")
@@ -45,7 +45,7 @@ public interface Key {
 
   /**
    * A string denoting a corresponding signature scheme. For example: "rsassa-pss-sha256",
-   * "ed25519", and "ecdsa-sha2-nistp256".
+   * "ed25519", "ecdsa-sha2-nistp256", and "ecdsa-sha2-nistp384".
    */
   String getScheme();
 }

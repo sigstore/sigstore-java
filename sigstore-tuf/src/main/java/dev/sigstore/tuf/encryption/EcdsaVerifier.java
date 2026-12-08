@@ -25,15 +25,17 @@ import java.security.SignatureException;
 class EcdsaVerifier implements Verifier {
 
   private final PublicKey publicKey;
+  private final String signatureAlgorithm;
 
-  EcdsaVerifier(PublicKey publicKey) {
+  EcdsaVerifier(PublicKey publicKey, String signatureAlgorithm) {
     this.publicKey = publicKey;
+    this.signatureAlgorithm = signatureAlgorithm;
   }
 
   @Override
   public boolean verify(byte[] artifact, byte[] signature)
       throws NoSuchAlgorithmException, InvalidKeyException, SignatureException {
-    var verifier = Signature.getInstance("SHA256withECDSA");
+    var verifier = Signature.getInstance(signatureAlgorithm);
     verifier.initVerify(publicKey);
     verifier.update(artifact);
     return verifier.verify(signature);

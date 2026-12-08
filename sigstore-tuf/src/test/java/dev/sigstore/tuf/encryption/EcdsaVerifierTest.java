@@ -20,32 +20,61 @@ import java.security.KeyPair;
 import java.security.KeyPairGenerator;
 import java.security.Security;
 import java.security.Signature;
+import java.security.spec.ECGenParameterSpec;
 import org.bouncycastle.jce.provider.BouncyCastleProvider;
 import org.junit.jupiter.api.Assertions;
-import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 class EcdsaVerifierTest {
 
   private static final byte[] CONTENT = "abcdef".getBytes(StandardCharsets.UTF_8);
 
-  @Test
-  public void testVerify_ECDSA() throws Exception {
+  @BeforeAll
+  static void registerProvider() {
     Security.addProvider(new BouncyCastleProvider());
+  }
 
-    var keyPair = genKeyPair();
-    var signature = genSignature(keyPair);
-    var verifier = new EcdsaVerifier(keyPair.getPublic());
+  @ParameterizedTest
+  @CsvSource({
+    "EC, secp256r1, SHA256withECDSA",
+    "ECDSA, secp256r1, SHA256withECDSA",
+    "EC, secp384r1, SHA384withECDSA",
+    "ECDSA, secp384r1, SHA384withECDSA",
+  })
+  public void testVerify_ECDSA(String keyAlg, String curveName, String sigAlg) throws Exception {
+    var keyPair = genKeyPair(keyAlg, curveName);
+    var signature = genSignature(keyPair, sigAlg);
+    var verifier = new EcdsaVerifier(keyPair.getPublic(), sigAlg);
     Assertions.assertTrue(verifier.verify(CONTENT, signature));
   }
 
-  private KeyPair genKeyPair() throws Exception {
-    KeyPairGenerator keyGen = KeyPairGenerator.getInstance("ECDSA");
-    keyGen.initialize(256);
+  @ParameterizedTest
+  @CsvSource({
+    "secp256r1, SHA256withECDSA, SHA384withECDSA",
+    "secp384r1, SHA384withECDSA, SHA256withECDSA",
+  })
+  public void testVerify_ECDSA_rejectsWrongDigestAndCorruptedSignature(
+      String curveName, String verifierAlg, String wrongSignAlg) throws Exception {
+    var keyPair = genKeyPair("EC", curveName);
+    var verifier = new EcdsaVerifier(keyPair.getPublic(), verifierAlg);
+
+    Assertions.assertFalse(verifier.verify(CONTENT, genSignature(keyPair, wrongSignAlg)));
+
+    var corrupted = genSignature(keyPair, verifierAlg);
+    corrupted[corrupted.length - 1] ^= 0x01;
+    Assertions.assertFalse(verifier.verify(CONTENT, corrupted));
+  }
+
+  private static KeyPair genKeyPair(String algorithm, String curveName) throws Exception {
+    KeyPairGenerator keyGen = KeyPairGenerator.getInstance(algorithm);
+    keyGen.initialize(new ECGenParameterSpec(curveName));
     return keyGen.generateKeyPair();
   }
 
-  private byte[] genSignature(KeyPair keyPair) throws Exception {
-    Signature signature = Signature.getInstance("SHA256withECDSA");
+  private static byte[] genSignature(KeyPair keyPair, String algorithm) throws Exception {
+    Signature signature = Signature.getInstance(algorithm);
     signature.initSign(keyPair.getPrivate());
     signature.update(CONTENT);
     return signature.sign();
