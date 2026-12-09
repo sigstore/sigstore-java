@@ -39,7 +39,6 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Optional;
 import java.util.logging.Level;
 import java.util.logging.Logger;
@@ -106,18 +105,44 @@ public class Updater {
     downloadTargets(trustedMetaStore.getTargets());
   }
 
-  /** Update just metadata but do not download targets. */
+  /**
+   * Update just metadata but do not download targets. Always proceeds to snapshot and targets even
+   * when the timestamp version is unchanged (matching python-tuf, deviating from literal TUF
+   * §5.4.3.1 "abort") so partial-refresh failures recover and cached metadata expiry is enforced.
+   */
   public void updateMeta() throws IOException, JsonParseException {
     updateRoot();
-    var oldTimestamp = trustedMetaStore.findTimestamp();
     updateTimestamp();
-    if (!Objects.equals(oldTimestamp.orElse(null), trustedMetaStore.getTimestamp())
-        || trustedMetaStore.findSnapshot().isEmpty()
-        || trustedMetaStore.findTargets().isEmpty()) {
-      // if we need to update or we can't find targets/snapshots locally then grab new snapshot and
-      // targets from remote
-      updateSnapshot();
-      updateTargets();
+    updateSnapshot();
+    updateTargets();
+  }
+
+  /**
+   * Verifies cached metadata against the current trusted root. Returns {@link Optional#empty()} if
+   * absent or if signature verification fails so the caller ignores the untrusted cache and fetches
+   * fresh metadata from remote.
+   */
+  private <T extends SignedTufMeta<? extends TufMeta>> Optional<T> verifyLocalMeta(
+      Optional<T> localMeta) throws IOException, JsonParseException {
+    if (localMeta.isEmpty()) {
+      return Optional.empty();
+    }
+    T meta = localMeta.get();
+    Root trustedRoot = trustedMetaStore.getRoot();
+    try {
+      verifyDelegate(trustedRoot, meta);
+      return localMeta;
+    } catch (SignatureVerificationException | DuplicateKeyIdsException e) {
+      String roleType = meta.getSignedMeta().getType();
+      log.log(
+          Level.WARNING,
+          () ->
+              String.format(
+                  Locale.ROOT,
+                  "TUF: Cached %s failed verification, ignoring local copy: %s",
+                  roleType,
+                  e.getMessage()));
+      return Optional.empty();
     }
   }
 
@@ -214,7 +239,8 @@ public class Updater {
     ZonedDateTime expires = trustedRoot.getSignedMeta().getExpiresAsDate();
     throwIfExpired(expires);
     // 5.3.11) If the timestamp and / or snapshot keys have been rotated, then delete the trusted
-    // timestamp and snapshot metadata files.
+    // timestamp and snapshot metadata files. Also clear targets so a fast-forward recovery that
+    // resets targets to a previously cached version does not reuse stale targets metadata.
     if (hasNewKeys(
             preUpdateSnapshotRole, trustedRoot.getSignedMeta().getRoles().get(RootRole.SNAPSHOT))
         || hasNewKeys(
@@ -343,9 +369,10 @@ public class Updater {
     verifyDelegate(trustedMetaStore.getRoot(), timestamp);
 
     // 3) If the new timestamp file has a lesser version than our current trusted timestamp file
-    // report a rollback attack.  If it is equal, just return the original timestamp there should
-    // be no changes. If it is higher than continue update.
-    Optional<Timestamp> localTimestampMaybe = trustedMetaStore.findTimestamp();
+    // report a rollback attack. If it is equal, discard the new timestamp and keep using the
+    // trusted local timestamp, verifying it has not expired to prevent freeze attacks. If it is
+    // higher then continue update.
+    Optional<Timestamp> localTimestampMaybe = verifyLocalMeta(trustedMetaStore.findTimestamp());
     if (localTimestampMaybe.isPresent()) {
       Timestamp localTimestamp = localTimestampMaybe.get();
       if (localTimestamp.getSignedMeta().getVersion() > timestamp.getSignedMeta().getVersion()) {
@@ -362,6 +389,7 @@ public class Updater {
       }
 
       if (localTimestamp.getSignedMeta().getVersion() == timestamp.getSignedMeta().getVersion()) {
+        throwIfExpired(localTimestamp.getSignedMeta().getExpiresAsDate());
         return;
       }
     }
@@ -380,6 +408,12 @@ public class Updater {
     // 1) download the snapshot.json bytes up to timestamp's snapshot length.
     int timestampSnapshotVersion =
         trustedMetaStore.getTimestamp().getSignedMeta().getSnapshotMeta().getVersion();
+    Optional<Snapshot> trustedSnapshotMaybe = verifyLocalMeta(trustedMetaStore.findSnapshot());
+    if (trustedSnapshotMaybe.isPresent()
+        && trustedSnapshotMaybe.get().getSignedMeta().getVersion() == timestampSnapshotVersion) {
+      throwIfExpired(trustedSnapshotMaybe.get().getSignedMeta().getExpiresAsDate());
+      return;
+    }
     var snapshotResult =
         metaFetcher.getMeta(
             RootRole.SNAPSHOT,
@@ -409,7 +443,6 @@ public class Updater {
     // 5) Ensure all targets and delegated targets in the trusted (old) snapshots file have versions
     // which are less than or equal to the equivalent target in the new file.  Check that no targets
     // are missing in new file. Else fail.
-    var trustedSnapshotMaybe = trustedMetaStore.findSnapshot();
     if (trustedSnapshotMaybe.isPresent()) {
       var trustedSnapshot = trustedSnapshotMaybe.get();
       for (Map.Entry<String, SnapshotMeta.SnapshotTarget> trustedTargetEntry :
@@ -473,6 +506,16 @@ public class Updater {
     // 1) download the targets.json up to targets.json length in bytes.
     SnapshotMeta.SnapshotTarget targetMeta =
         trustedMetaStore.getSnapshot().getSignedMeta().getTargetMeta("targets.json");
+    if (targetMeta == null) {
+      throw new SnapshotTargetMissingException("targets.json");
+    }
+    Optional<Targets> localTargets = trustedMetaStore.findTargets();
+    if (localTargets.isPresent()
+        && localTargets.get().getSignedMeta().getVersion() == targetMeta.getVersion()
+        && verifyLocalMeta(localTargets).isPresent()) {
+      throwIfExpired(localTargets.get().getSignedMeta().getExpiresAsDate());
+      return;
+    }
     var targetsResultMaybe =
         metaFetcher.getMeta(
             RootRole.TARGETS,
