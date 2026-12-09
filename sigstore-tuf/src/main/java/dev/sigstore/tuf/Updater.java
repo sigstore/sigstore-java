@@ -135,7 +135,7 @@ public class Updater {
     } catch (SignatureVerificationException | DuplicateKeyIdsException e) {
       String roleType = meta.getSignedMeta().getType();
       log.log(
-          Level.FINE,
+          Level.WARNING,
           () ->
               String.format(
                   Locale.ROOT,

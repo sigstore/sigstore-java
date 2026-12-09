@@ -635,6 +635,13 @@ class UpdaterTest {
         ZonedDateTime.parse("2023-02-13T15:37:48Z"),
         updater.getMetaStore().getTimestamp().getSignedMeta().getExpiresAsDate());
     assertEquals(1, updater.getMetaStore().getTimestamp().getSignatures().size());
+    assertThat(logs.getEvents())
+        .anyMatch(
+            e ->
+                e.getLevel() == Level.WARN
+                    && e.getMessage()
+                        .contains(
+                            "TUF: Cached timestamp failed verification, ignoring local copy:"));
   }
 
   @Test
