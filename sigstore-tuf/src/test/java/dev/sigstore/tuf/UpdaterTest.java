@@ -460,6 +460,164 @@ class UpdaterTest {
   }
 
   @Test
+  public void testUpdateMeta_partialFailureOnTargets_retriesAndUpdatesTargets() throws Exception {
+    bootstrapLocalStore(
+        localStorePath,
+        "synthetic/test-template",
+        "2.root.json",
+        "1.timestamp.json",
+        "1.snapshot.json",
+        "1.targets.json");
+    // Mirror has timestamp v3 and snapshot v3 (pointing to targets v3), but 3.targets.json is
+    // initially missing.
+    setupMirror("synthetic/test-template", "2.root.json", "timestamp.json", "3.snapshot.json");
+    var updater = createTimeStaticUpdater(localStorePath, UPDATER_SYNTHETIC_TRUSTED_ROOT);
+
+    assertThrows(FileNotFoundException.class, updater::updateMeta);
+    assertEquals(3, updater.getMetaStore().getTimestamp().getSignedMeta().getVersion());
+    assertEquals(3, updater.getMetaStore().getSnapshot().getSignedMeta().getVersion());
+    assertEquals(1, updater.getMetaStore().getTargets().getSignedMeta().getVersion());
+
+    // Subsequent updateMeta() with same timestamp v3 must not silently accept stale targets v1.
+    assertThrows(FileNotFoundException.class, updater::updateMeta);
+
+    // Once 3.targets.json becomes available, updateMeta() must fetch and persist it.
+    setupMirror("synthetic/test-template", "3.targets.json");
+    updater.updateMeta();
+    assertEquals(3, updater.getMetaStore().getTargets().getSignedMeta().getVersion());
+  }
+
+  @Test
+  public void testUpdateMeta_partialFailureOnSnapshot_retriesAndUpdatesSnapshotAndTargets()
+      throws Exception {
+    bootstrapLocalStore(
+        localStorePath,
+        "synthetic/test-template",
+        "2.root.json",
+        "1.timestamp.json",
+        "1.snapshot.json",
+        "1.targets.json");
+    // Mirror has timestamp v3 (pointing to snapshot v3), but 3.snapshot.json is initially missing.
+    setupMirror("synthetic/test-template", "2.root.json", "timestamp.json");
+    var updater = createTimeStaticUpdater(localStorePath, UPDATER_SYNTHETIC_TRUSTED_ROOT);
+
+    assertThrows(FileNotFoundException.class, updater::updateMeta);
+    assertEquals(3, updater.getMetaStore().getTimestamp().getSignedMeta().getVersion());
+    assertEquals(1, updater.getMetaStore().getSnapshot().getSignedMeta().getVersion());
+    assertEquals(1, updater.getMetaStore().getTargets().getSignedMeta().getVersion());
+
+    // Subsequent updateMeta() with same timestamp v3 must not silently accept stale snapshot v1.
+    assertThrows(FileNotFoundException.class, updater::updateMeta);
+
+    // Once snapshot v3 and targets v3 become available, updateMeta() must fetch and persist both.
+    setupMirror("synthetic/test-template", "3.snapshot.json", "3.targets.json");
+    updater.updateMeta();
+    assertEquals(3, updater.getMetaStore().getSnapshot().getSignedMeta().getVersion());
+    assertEquals(3, updater.getMetaStore().getTargets().getSignedMeta().getVersion());
+  }
+
+  @Test
+  public void testUpdateMeta_equalVersionTimestampExpired_throwsRoleExpiredException()
+      throws Exception {
+    bootstrapLocalStore(
+        localStorePath,
+        "synthetic/test-template",
+        "2.root.json",
+        "timestamp.json",
+        "3.snapshot.json",
+        "3.targets.json");
+    setupMirror("synthetic/test-template", "2.root.json", "timestamp.json");
+    // timestamp expires 2023-02-13T15:37:48Z; root expires 2023-05-13T14:35:58Z
+    var updater =
+        createTimeStaticUpdater(
+            localStorePath, UPDATER_SYNTHETIC_TRUSTED_ROOT, "2023-02-14T00:00:00Z");
+
+    assertThrows(
+        RoleExpiredException.class,
+        updater::updateMeta,
+        "Replaying an expired equal-version timestamp should throw RoleExpiredException.");
+  }
+
+  @Test
+  public void testUpdateMeta_equalVersionTimestamp_expiredLocalSnapshot_throwsRoleExpiredException()
+      throws Exception {
+    bootstrapLocalStore(
+        localStorePath,
+        "synthetic/snapshot-expired",
+        "2.root.json",
+        "timestamp.json",
+        "3.snapshot.json");
+    Files.copy(
+        TestResources.TUF_TEST_DATA_DIRECTORY
+            .resolve("synthetic/test-template")
+            .resolve("3.targets.json"),
+        localStorePath.resolve("targets.json"));
+    setupMirror("synthetic/snapshot-expired", "2.root.json", "timestamp.json");
+    // snapshot expires 2022-11-19T18:07:27Z; timestamp expires 2023-02-13T15:37:48Z
+    var updater =
+        createTimeStaticUpdater(
+            localStorePath, UPDATER_SYNTHETIC_TRUSTED_ROOT, "2022-11-20T18:07:27Z");
+
+    assertThrows(
+        RoleExpiredException.class,
+        updater::updateMeta,
+        "Reusing an expired local snapshot should throw RoleExpiredException.");
+  }
+
+  @Test
+  public void testUpdateMeta_equalVersionTimestamp_expiredLocalTargets_throwsRoleExpiredException()
+      throws Exception {
+    setupMirror(
+        "synthetic/targets-expired",
+        "2.root.json",
+        "timestamp.json",
+        "3.snapshot.json",
+        "3.targets.json");
+    // Initial update succeeds before targets expires (2022-11-19T18:07:27Z).
+    var initialUpdater = createTimeStaticUpdater(localStorePath, UPDATER_SYNTHETIC_TRUSTED_ROOT);
+    initialUpdater.updateMeta();
+
+    // After targets expires (while root, timestamp, and snapshot remain valid), updateMeta fails.
+    var laterUpdater =
+        createTimeStaticUpdater(
+            localStorePath, UPDATER_SYNTHETIC_TRUSTED_ROOT, "2022-11-20T18:07:27Z");
+    assertThrows(
+        RoleExpiredException.class,
+        laterUpdater::updateMeta,
+        "Reusing expired local targets should throw RoleExpiredException.");
+  }
+
+  @Test
+  public void testUpdateMeta_expiredLocalTimestamp_updatesToNewerRemoteTimestamp()
+      throws Exception {
+    bootstrapLocalStore(
+        localStorePath,
+        "synthetic/test-template",
+        "2.root.json",
+        "1.timestamp.json",
+        "1.snapshot.json",
+        "1.targets.json");
+    // Make the cached v1 timestamp expired relative to TEST_STATIC_UPDATE_TIME.
+    Path localTimestampFile = localStorePath.resolve("timestamp.json");
+    Files.writeString(
+        localTimestampFile,
+        Files.readString(localTimestampFile)
+            .replace("2023-02-13T15:37:48Z", "2022-01-01T00:00:00Z"));
+    setupMirror(
+        "synthetic/test-template",
+        "2.root.json",
+        "timestamp.json",
+        "3.snapshot.json",
+        "3.targets.json");
+
+    var updater = createTimeStaticUpdater(localStorePath, UPDATER_SYNTHETIC_TRUSTED_ROOT);
+    updater.updateMeta();
+    assertEquals(3, updater.getMetaStore().getTimestamp().getSignedMeta().getVersion());
+    assertEquals(3, updater.getMetaStore().getSnapshot().getSignedMeta().getVersion());
+    assertEquals(3, updater.getMetaStore().getTargets().getSignedMeta().getVersion());
+  }
+
+  @Test
   public void testTargetsDownload_targetMissingTargetMetadata() throws Exception {
     setupMirror(
         "synthetic/targets-download-missing-target-metadata",

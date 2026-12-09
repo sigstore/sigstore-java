@@ -39,7 +39,6 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Optional;
 import java.util.logging.Level;
 import java.util.logging.Logger;
@@ -109,15 +108,29 @@ public class Updater {
   /** Update just metadata but do not download targets. */
   public void updateMeta() throws IOException, JsonParseException {
     updateRoot();
-    var oldTimestamp = trustedMetaStore.findTimestamp();
     updateTimestamp();
-    if (!Objects.equals(oldTimestamp.orElse(null), trustedMetaStore.getTimestamp())
-        || trustedMetaStore.findSnapshot().isEmpty()
-        || trustedMetaStore.findTargets().isEmpty()) {
-      // if we need to update or we can't find targets/snapshots locally then grab new snapshot and
-      // targets from remote
+
+    int expectedSnapshotVersion =
+        trustedMetaStore.getTimestamp().getSignedMeta().getSnapshotMeta().getVersion();
+    Optional<Snapshot> localSnapshot = trustedMetaStore.findSnapshot();
+    if (localSnapshot.isEmpty()
+        || localSnapshot.get().getSignedMeta().getVersion() != expectedSnapshotVersion) {
       updateSnapshot();
+    } else {
+      throwIfExpired(localSnapshot.get().getSignedMeta().getExpiresAsDate());
+    }
+
+    SnapshotMeta.SnapshotTarget targetsMeta =
+        trustedMetaStore.getSnapshot().getSignedMeta().getTargetMeta("targets.json");
+    if (targetsMeta == null) {
+      throw new SnapshotTargetMissingException("targets.json");
+    }
+    Optional<Targets> localTargets = trustedMetaStore.findTargets();
+    if (localTargets.isEmpty()
+        || localTargets.get().getSignedMeta().getVersion() != targetsMeta.getVersion()) {
       updateTargets();
+    } else {
+      throwIfExpired(localTargets.get().getSignedMeta().getExpiresAsDate());
     }
   }
 
@@ -343,8 +356,9 @@ public class Updater {
     verifyDelegate(trustedMetaStore.getRoot(), timestamp);
 
     // 3) If the new timestamp file has a lesser version than our current trusted timestamp file
-    // report a rollback attack.  If it is equal, just return the original timestamp there should
-    // be no changes. If it is higher than continue update.
+    // report a rollback attack. If it is equal, discard the new timestamp and keep using the
+    // trusted local timestamp, verifying it has not expired to prevent freeze attacks. If it is
+    // higher then continue update.
     Optional<Timestamp> localTimestampMaybe = trustedMetaStore.findTimestamp();
     if (localTimestampMaybe.isPresent()) {
       Timestamp localTimestamp = localTimestampMaybe.get();
@@ -362,6 +376,7 @@ public class Updater {
       }
 
       if (localTimestamp.getSignedMeta().getVersion() == timestamp.getSignedMeta().getVersion()) {
+        throwIfExpired(localTimestamp.getSignedMeta().getExpiresAsDate());
         return;
       }
     }
@@ -473,6 +488,9 @@ public class Updater {
     // 1) download the targets.json up to targets.json length in bytes.
     SnapshotMeta.SnapshotTarget targetMeta =
         trustedMetaStore.getSnapshot().getSignedMeta().getTargetMeta("targets.json");
+    if (targetMeta == null) {
+      throw new SnapshotTargetMissingException("targets.json");
+    }
     var targetsResultMaybe =
         metaFetcher.getMeta(
             RootRole.TARGETS,
