@@ -1,0 +1,108 @@
+/*
+ * Copyright 2026 The Sigstore Authors.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package dev.sigstore.v2.rekor.client;
+
+import com.google.api.client.http.ByteArrayContent;
+import com.google.api.client.http.GenericUrl;
+import com.google.api.client.http.HttpRequest;
+import com.google.api.client.http.HttpResponse;
+import com.google.api.client.util.Preconditions;
+import com.google.protobuf.util.JsonFormat;
+import dev.sigstore.http.HttpClients;
+import dev.sigstore.http.HttpParams;
+import dev.sigstore.http.ImmutableHttpParams;
+import dev.sigstore.http.URIFormat;
+import dev.sigstore.proto.rekor.v2.IdentityRequestV001;
+import dev.sigstore.rekor.client.RekorParseException;
+import dev.sigstore.trustroot.Service;
+import java.io.IOException;
+import java.io.InputStream;
+import java.net.URI;
+import java.util.Locale;
+
+/** A client to communicate with a rekor v3 service instance over http. */
+public class RekorClientHttp implements RekorClient {
+  public static final String REKOR_ENTRIES_PATH = "/api/v2/log/entries";
+
+  private final HttpParams httpParams;
+  private final URI uri;
+
+  public static RekorClientHttp.Builder builder() {
+    return new RekorClientHttp.Builder();
+  }
+
+  private RekorClientHttp(HttpParams httpParams, URI uri) {
+    this.uri = uri;
+    this.httpParams = httpParams;
+  }
+
+  public static class Builder {
+    private HttpParams httpParams = ImmutableHttpParams.builder().build();
+    private Service service;
+
+    private Builder() {}
+
+    /** Configure the http properties, see {@link HttpParams}, {@link ImmutableHttpParams}. */
+    public Builder setHttpParams(HttpParams httpParams) {
+      this.httpParams = httpParams;
+      return this;
+    }
+
+    /** Service information for a remote rekor instance. */
+    public Builder setService(Service service) {
+      this.service = service;
+      return this;
+    }
+
+    public RekorClientHttp build() {
+      Preconditions.checkNotNull(service);
+      return new RekorClientHttp(httpParams, service.getUrl());
+    }
+  }
+
+  @Override
+  public TransparencyLogProof putEntry(IdentityRequestV001 identityRequest)
+      throws IOException, RekorParseException {
+    URI rekorPutEndpoint = URIFormat.appendPath(uri, REKOR_ENTRIES_PATH);
+
+    String jsonPayload = JsonFormat.printer().print(identityRequest);
+
+    HttpRequest req =
+        HttpClients.newRequestFactory(httpParams)
+            .buildPostRequest(
+                new GenericUrl(rekorPutEndpoint),
+                ByteArrayContent.fromString("application/json", jsonPayload));
+
+    req.getHeaders().set("Accept", "application/json");
+    req.getHeaders().set("Content-Type", "application/json");
+
+    HttpResponse resp = req.execute();
+    if (resp.getStatusCode() != 201 && resp.getStatusCode() != 200) {
+      throw new IOException(
+          String.format(
+              Locale.ROOT,
+              "bad response from rekor @ '%s' : %s",
+              rekorPutEndpoint,
+              resp.parseAsString()));
+    }
+
+    try (InputStream is = resp.getContent()) {
+      return TransparencyLogProof.parse(is.readAllBytes());
+    } catch (IllegalArgumentException e) {
+      throw new RekorParseException("Failed to parse Rekor response", e);
+    }
+  }
+}
