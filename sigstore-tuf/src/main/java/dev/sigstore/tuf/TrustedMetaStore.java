@@ -118,8 +118,15 @@ public class TrustedMetaStore {
     return metaStore.readMeta(RootRole.TARGETS, Targets.class);
   }
 
+  /**
+   * Clears cached timestamp, snapshot, and targets metadata when timestamp or snapshot keys rotate.
+   * Clearing targets in addition to timestamp and snapshot (TUF §5.3.11) ensures that a
+   * fast-forward recovery resetting targets to a previously cached version does not reuse stale
+   * targets metadata when raw bytes are not retained for local hash verification.
+   */
   public void clearMetaDueToKeyRotation() throws IOException {
     metaStore.clearMeta(RootRole.TIMESTAMP);
     metaStore.clearMeta(RootRole.SNAPSHOT);
+    metaStore.clearMeta(RootRole.TARGETS);
   }
 }

@@ -20,6 +20,7 @@ import static dev.sigstore.tuf.json.TufGsonSupplier.TUF_GSON;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -48,6 +49,7 @@ import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
@@ -532,10 +534,13 @@ class UpdaterTest {
         createTimeStaticUpdater(
             localStorePath, UPDATER_SYNTHETIC_TRUSTED_ROOT, "2023-02-14T00:00:00Z");
 
-    assertThrows(
-        RoleExpiredException.class,
-        updater::updateMeta,
-        "Replaying an expired equal-version timestamp should throw RoleExpiredException.");
+    var ex =
+        assertThrows(
+            RoleExpiredException.class,
+            updater::updateMeta,
+            "Replaying an expired equal-version timestamp should throw RoleExpiredException.");
+    assertEquals(ZonedDateTime.parse("2023-02-14T00:00:00Z"), ex.getUpdateTime());
+    assertEquals(ZonedDateTime.parse("2023-02-13T15:37:48Z"), ex.getRoleExpirationTime());
   }
 
   @Test
@@ -558,10 +563,13 @@ class UpdaterTest {
         createTimeStaticUpdater(
             localStorePath, UPDATER_SYNTHETIC_TRUSTED_ROOT, "2022-11-20T18:07:27Z");
 
-    assertThrows(
-        RoleExpiredException.class,
-        updater::updateMeta,
-        "Reusing an expired local snapshot should throw RoleExpiredException.");
+    var ex =
+        assertThrows(
+            RoleExpiredException.class,
+            updater::updateMeta,
+            "Reusing an expired local snapshot should throw RoleExpiredException.");
+    assertEquals(ZonedDateTime.parse("2022-11-20T18:07:27Z"), ex.getUpdateTime());
+    assertEquals(ZonedDateTime.parse("2022-11-19T18:07:27Z"), ex.getRoleExpirationTime());
   }
 
   @Test
@@ -577,44 +585,212 @@ class UpdaterTest {
     var initialUpdater = createTimeStaticUpdater(localStorePath, UPDATER_SYNTHETIC_TRUSTED_ROOT);
     initialUpdater.updateMeta();
 
+    // Remove 3.targets.json from mirror to ensure the failure comes from the cached-targets path.
+    Files.delete(localMirrorPath.resolve("3.targets.json"));
+
     // After targets expires (while root, timestamp, and snapshot remain valid), updateMeta fails.
     var laterUpdater =
         createTimeStaticUpdater(
             localStorePath, UPDATER_SYNTHETIC_TRUSTED_ROOT, "2022-11-20T18:07:27Z");
-    assertThrows(
-        RoleExpiredException.class,
-        laterUpdater::updateMeta,
-        "Reusing expired local targets should throw RoleExpiredException.");
+    var ex =
+        assertThrows(
+            RoleExpiredException.class,
+            laterUpdater::updateMeta,
+            "Reusing expired local targets should throw RoleExpiredException.");
+    assertEquals(ZonedDateTime.parse("2022-11-20T18:07:27Z"), ex.getUpdateTime());
+    assertEquals(ZonedDateTime.parse("2022-11-19T18:07:27Z"), ex.getRoleExpirationTime());
   }
 
   @Test
-  public void testUpdateMeta_expiredLocalTimestamp_updatesToNewerRemoteTimestamp()
+  public void testUpdateMeta_snapshotMissingTargetsEntry_throwsSnapshotTargetMissingException()
+      throws Exception {
+    setupMirror(
+        "synthetic/snapshot-target-missing", "2.root.json", "timestamp.json", "4.snapshot.json");
+    var updater = createTimeStaticUpdater(localStorePath, UPDATER_SYNTHETIC_TRUSTED_ROOT);
+
+    var ex = assertThrows(SnapshotTargetMissingException.class, updater::updateMeta);
+    assertThat(ex.getMessage()).contains("targets.json");
+  }
+
+  @Test
+  public void testUpdateMeta_invalidLocalTimestampSignature_replacesFromRemote() throws Exception {
+    bootstrapLocalStore(
+        localStorePath,
+        "synthetic/test-template",
+        "2.root.json",
+        "3.snapshot.json",
+        "3.targets.json");
+    // timestamp-unsigned/timestamp.json has version 3 (expires 2022-12-10) with no signatures.
+    Files.copy(
+        TestResources.TUF_TEST_DATA_DIRECTORY.resolve(
+            "synthetic/timestamp-unsigned/timestamp.json"),
+        localStorePath.resolve("timestamp.json"));
+    setupMirror("synthetic/test-template", "2.root.json", "timestamp.json");
+
+    var updater = createTimeStaticUpdater(localStorePath, UPDATER_SYNTHETIC_TRUSTED_ROOT);
+    updater.updateMeta();
+    // Verify the unsigned local timestamp was replaced by the signed remote copy (expires
+    // 2023-02-13).
+    assertEquals(
+        ZonedDateTime.parse("2023-02-13T15:37:48Z"),
+        updater.getMetaStore().getTimestamp().getSignedMeta().getExpiresAsDate());
+    assertEquals(1, updater.getMetaStore().getTimestamp().getSignatures().size());
+  }
+
+  @Test
+  public void testUpdateMeta_invalidLocalTargetsSignature_refetchesFromRemote() throws Exception {
+    bootstrapLocalStore(
+        localStorePath,
+        "synthetic/test-template",
+        "2.root.json",
+        "timestamp.json",
+        "3.snapshot.json");
+    // targets-invalid-hash/3.targets.json has a modified expires (2024 vs 2023), invalidating its
+    // signature against 2.root.json.
+    Files.copy(
+        TestResources.TUF_TEST_DATA_DIRECTORY.resolve(
+            "synthetic/targets-invalid-hash/3.targets.json"),
+        localStorePath.resolve("targets.json"));
+    setupMirror("synthetic/test-template", "2.root.json", "timestamp.json", "3.targets.json");
+
+    var updater = createTimeStaticUpdater(localStorePath, UPDATER_SYNTHETIC_TRUSTED_ROOT);
+    updater.updateMeta();
+    assertEquals(
+        ZonedDateTime.parse("2023-05-12T14:37:48Z"),
+        updater.getMetaStore().getTargets().getSignedMeta().getExpiresAsDate());
+
+    // Remove 3.targets.json from mirror and verify the restored local copy is now reused.
+    Files.delete(localMirrorPath.resolve("3.targets.json"));
+    createTimeStaticUpdater(localStorePath, UPDATER_SYNTHETIC_TRUSTED_ROOT).updateMeta();
+  }
+
+  @Test
+  public void testUpdateMeta_invalidLocalSnapshotSignature_refetchesFromRemote() throws Exception {
+    bootstrapLocalStore(
+        localStorePath,
+        "synthetic/test-template",
+        "2.root.json",
+        "timestamp.json",
+        "3.targets.json");
+    // snapshot-invalid-hash/3.snapshot.json has a modified expires (2025 vs 2023), invalidating its
+    // signature against 2.root.json.
+    Files.copy(
+        TestResources.TUF_TEST_DATA_DIRECTORY.resolve(
+            "synthetic/snapshot-invalid-hash/3.snapshot.json"),
+        localStorePath.resolve("snapshot.json"));
+    setupMirror("synthetic/test-template", "2.root.json", "timestamp.json", "3.snapshot.json");
+
+    var updater = createTimeStaticUpdater(localStorePath, UPDATER_SYNTHETIC_TRUSTED_ROOT);
+    updater.updateMeta();
+    assertEquals(
+        ZonedDateTime.parse("2023-02-19T15:37:48Z"),
+        updater.getMetaStore().getSnapshot().getSignedMeta().getExpiresAsDate());
+
+    // Remove 3.snapshot.json from mirror and verify the restored local copy is now reused.
+    Files.delete(localMirrorPath.resolve("3.snapshot.json"));
+    createTimeStaticUpdater(localStorePath, UPDATER_SYNTHETIC_TRUSTED_ROOT).updateMeta();
+  }
+
+  @Test
+  public void testUpdateMeta_corruptLocalSnapshotWithHigherTargetVersion_recoversFromRemote()
       throws Exception {
     bootstrapLocalStore(
         localStorePath,
         "synthetic/test-template",
         "2.root.json",
-        "1.timestamp.json",
-        "1.snapshot.json",
-        "1.targets.json");
-    // Make the cached v1 timestamp expired relative to TEST_STATIC_UPDATE_TIME.
-    Path localTimestampFile = localStorePath.resolve("timestamp.json");
-    Files.writeString(
-        localTimestampFile,
-        Files.readString(localTimestampFile)
-            .replace("2023-02-13T15:37:48Z", "2022-01-01T00:00:00Z"));
-    setupMirror(
+        "timestamp.json",
+        "3.snapshot.json",
+        "3.targets.json");
+    // Tamper with cached snapshot's targets.json version (invalidating its signature). Step 5
+    // rollback checks must ignore an unverified local snapshot so recovery from remote succeeds.
+    Path localSnapshotFile = localStorePath.resolve("snapshot.json");
+    String original = Files.readString(localSnapshotFile);
+    String tampered = original.replace("\"version\":3}}", "\"version\":99}}");
+    assertNotEquals(original, tampered);
+    Files.writeString(localSnapshotFile, tampered);
+    setupMirror("synthetic/test-template", "2.root.json", "timestamp.json", "3.snapshot.json");
+
+    var updater = createTimeStaticUpdater(localStorePath, UPDATER_SYNTHETIC_TRUSTED_ROOT);
+    updater.updateMeta();
+    assertEquals(
+        3,
+        updater
+            .getMetaStore()
+            .getSnapshot()
+            .getSignedMeta()
+            .getTargetMeta("targets.json")
+            .getVersion());
+  }
+
+  @Test
+  public void testUpdateMeta_invalidTargetsSignatureOnBothLocalAndRemote_throwsSignatureError()
+      throws Exception {
+    bootstrapLocalStore(
+        localStorePath,
+        "synthetic/no-size-no-hash-snapshot-timestamp",
+        "2.root.json",
+        "timestamp.json",
+        "3.snapshot.json");
+    Files.copy(
+        TestResources.TUF_TEST_DATA_DIRECTORY.resolve(
+            "synthetic/targets-invalid-hash/3.targets.json"),
+        localStorePath.resolve("targets.json"));
+    setupMirror("synthetic/no-size-no-hash-snapshot-timestamp", "2.root.json", "timestamp.json");
+    setupMirror("synthetic/targets-invalid-hash", "3.targets.json");
+
+    var updater = createTimeStaticUpdater(localStorePath, UPDATER_SYNTHETIC_TRUSTED_ROOT);
+    assertThrows(SignatureVerificationException.class, updater::updateMeta);
+  }
+
+  @Test
+  public void testUpdateMeta_invalidSnapshotSignatureOnBothLocalAndRemote_throwsSignatureError()
+      throws Exception {
+    bootstrapLocalStore(
+        localStorePath,
+        "synthetic/no-size-no-hash-snapshot-timestamp",
+        "2.root.json",
+        "timestamp.json");
+    Files.copy(
+        TestResources.TUF_TEST_DATA_DIRECTORY.resolve(
+            "synthetic/snapshot-invalid-hash/3.snapshot.json"),
+        localStorePath.resolve("snapshot.json"));
+    Files.copy(
+        TestResources.TUF_TEST_DATA_DIRECTORY.resolve("synthetic/test-template/3.targets.json"),
+        localStorePath.resolve("targets.json"));
+    setupMirror("synthetic/no-size-no-hash-snapshot-timestamp", "2.root.json", "timestamp.json");
+    setupMirror("synthetic/snapshot-invalid-hash", "3.snapshot.json");
+
+    var updater = createTimeStaticUpdater(localStorePath, UPDATER_SYNTHETIC_TRUSTED_ROOT);
+    assertThrows(SignatureVerificationException.class, updater::updateMeta);
+  }
+
+  @Test
+  public void testRootUpdate_keyRotationClearsTimestampSnapshotAndTargets() throws Exception {
+    // 4.root.json -> 5.root.json rotates timestamp, snapshot, and targets keys.
+    setupMirror("synthetic/root-update-with-unknown-fields", "4.root.json", "5.root.json");
+    Path startingRoot =
+        Path.of(
+            Resources.getResource(
+                    "dev/sigstore/tuf/synthetic/root-update-with-unknown-fields/4.root.json")
+                .getPath());
+    bootstrapLocalStore(
+        localStorePath,
         "synthetic/test-template",
         "2.root.json",
         "timestamp.json",
         "3.snapshot.json",
         "3.targets.json");
+    Files.copy(
+        startingRoot, localStorePath.resolve("root.json"), StandardCopyOption.REPLACE_EXISTING);
 
-    var updater = createTimeStaticUpdater(localStorePath, UPDATER_SYNTHETIC_TRUSTED_ROOT);
-    updater.updateMeta();
-    assertEquals(3, updater.getMetaStore().getTimestamp().getSignedMeta().getVersion());
-    assertEquals(3, updater.getMetaStore().getSnapshot().getSignedMeta().getVersion());
-    assertEquals(3, updater.getMetaStore().getTargets().getSignedMeta().getVersion());
+    var updater = createTimeStaticUpdater(localStorePath, startingRoot);
+    updater.updateRoot();
+
+    var metaStore = updater.getMetaStore();
+    assertEquals(5, metaStore.getRoot().getSignedMeta().getVersion());
+    assertTrue(metaStore.findTimestamp().isEmpty());
+    assertTrue(metaStore.findSnapshot().isEmpty());
+    assertTrue(metaStore.findTargets().isEmpty());
   }
 
   @Test
