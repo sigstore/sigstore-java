@@ -277,7 +277,7 @@ public class Updater {
    * @param role the key ids and threshold values for role signing
    * @param verificationMaterial the contents to be verified for authenticity
    * @throws SignatureVerificationException if there are not enough verified signatures
-   * @throws IOException if an error occurred parsing a key
+   * @throws IOException if an I/O error occurred while creating a verifier
    */
   @VisibleForTesting
   void verifyDelegate(
@@ -306,10 +306,10 @@ public class Updater {
         var key = publicKeys.get(signature.getKeyId());
         if (key != null) {
           try {
-            // while we error on keys that are not readable, we are intentionally more permissive
-            // about signatures. If for ANY reason (except unparsed keys) we cannot validate a
-            // signature, we continue as long as we find enough valid signatures within the
-            // threshold. We still warn the user as this could be an indicator of data issues
+            // We are intentionally permissive during signature verification: if for any reason
+            // (including invalid/unparseable keys or malformed signatures) we cannot validate a
+            // signature, we log and continue as long as we find enough valid signatures within the
+            // threshold. We still warn the user as this could be an indicator of data issues.
             byte[] signatureBytes = Hex.decodeStrict(signature.getSignature());
             if (verifiers.newVerifier(key).verify(verificationMaterial, signatureBytes)) {
               goodSigs.add(signature.getKeyId());

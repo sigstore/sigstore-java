@@ -23,8 +23,8 @@ import java.security.SignatureException;
 public interface Verifier {
 
   /**
-   * Verify an artifact. Implementations may hash the artifact with sha256 before verifying unless
-   * they have an implicit hashing algorithm.
+   * Verify an artifact. Implementations hash the artifact with the digest algorithm required by
+   * their signing scheme unless they have an implicit hashing algorithm.
    *
    * @param artifact the artifact that was signed
    * @param signature the signature associated with the artifact

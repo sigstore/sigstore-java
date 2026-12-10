@@ -44,12 +44,17 @@ import dev.sigstore.tuf.model.Signature;
 import dev.sigstore.tuf.model.Targets;
 import io.github.netmikey.logunit.api.LogCapturer;
 import java.io.IOException;
+import java.io.StringWriter;
 import java.io.UncheckedIOException;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.security.KeyPair;
+import java.security.KeyPairGenerator;
+import java.security.PublicKey;
+import java.security.spec.ECGenParameterSpec;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
@@ -62,6 +67,8 @@ import okhttp3.mockwebserver.MockResponse;
 import okhttp3.mockwebserver.MockWebServer;
 import okhttp3.mockwebserver.RecordedRequest;
 import okio.Buffer;
+import org.bouncycastle.openssl.jcajce.JcaPEMWriter;
+import org.bouncycastle.util.encoders.Hex;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assertions;
@@ -1245,6 +1252,70 @@ class UpdaterTest {
   public void canCreateMultipleUpdaters() throws IOException {
     createTimeStaticUpdater(localStorePath, UPDATER_SYNTHETIC_TRUSTED_ROOT);
     createTimeStaticUpdater(localStorePath, UPDATER_SYNTHETIC_TRUSTED_ROOT);
+  }
+
+  @Test
+  public void testVerifyDelegate_mixedP256AndP384Threshold() throws Exception {
+    byte[] material = "canonical-tuf-metadata".getBytes(StandardCharsets.UTF_8);
+
+    KeyPair p256KeyPair = generateEcKeyPair("secp256r1");
+    KeyPair p384KeyPair1 = generateEcKeyPair("secp384r1");
+    KeyPair p384KeyPair2 = generateEcKeyPair("secp384r1");
+
+    String k1 = "p256-key-1";
+    String k2 = "p384-key-1";
+    String k3 = "p384-key-2";
+
+    Map<String, Key> publicKeys =
+        ImmutableMap.of(
+            k1, ecTufKey(p256KeyPair.getPublic(), "ecdsa-sha2-nistp256"),
+            k2, ecTufKey(p384KeyPair1.getPublic(), "ecdsa-sha2-nistp384"),
+            k3, ecTufKey(p384KeyPair2.getPublic(), "ecdsa-sha2-nistp384"));
+
+    List<Signature> sigs =
+        ImmutableList.of(
+            ImmutableSignature.builder()
+                .keyId(k1)
+                .signature(signHex(p256KeyPair, "SHA256withECDSA", material))
+                .build(),
+            ImmutableSignature.builder()
+                .keyId(k2)
+                .signature(signHex(p384KeyPair1, "SHA384withECDSA", material))
+                .build(),
+            ImmutableSignature.builder()
+                .keyId(k3)
+                .signature(signHex(p384KeyPair2, "SHA384withECDSA", material))
+                .build());
+
+    Role role = ImmutableRootRole.builder().addKeyids(k1, k2, k3).threshold(3).build();
+    var updater = Updater.builder().setVerifiers(Verifiers::newVerifier).build();
+    assertDoesNotThrow(() -> updater.verifyDelegate(sigs, publicKeys, role, material));
+  }
+
+  private static KeyPair generateEcKeyPair(String curveName) throws Exception {
+    KeyPairGenerator keyGen = KeyPairGenerator.getInstance("EC");
+    keyGen.initialize(new ECGenParameterSpec(curveName));
+    return keyGen.generateKeyPair();
+  }
+
+  private static Key ecTufKey(PublicKey publicKey, String scheme) throws IOException {
+    StringWriter sw = new StringWriter();
+    try (JcaPEMWriter writer = new JcaPEMWriter(sw)) {
+      writer.writeObject(publicKey);
+    }
+    return ImmutableKey.builder()
+        .keyType("ecdsa")
+        .scheme(scheme)
+        .putKeyVal("public", sw.toString())
+        .build();
+  }
+
+  private static String signHex(KeyPair keyPair, String algorithm, byte[] payload)
+      throws Exception {
+    var signer = java.security.Signature.getInstance(algorithm);
+    signer.initSign(keyPair.getPrivate());
+    signer.update(payload);
+    return Hex.toHexString(signer.sign());
   }
 
   static Key newKey(String keyContents) {

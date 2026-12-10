@@ -21,13 +21,15 @@ import java.io.StringReader;
 import java.security.InvalidKeyException;
 import java.security.PublicKey;
 import java.security.Security;
+import org.bouncycastle.asn1.ASN1ObjectIdentifier;
 import org.bouncycastle.asn1.edec.EdECObjectIdentifiers;
+import org.bouncycastle.asn1.pkcs.PKCSObjectIdentifiers;
+import org.bouncycastle.asn1.sec.SECObjectIdentifiers;
 import org.bouncycastle.asn1.x509.AlgorithmIdentifier;
 import org.bouncycastle.asn1.x509.SubjectPublicKeyInfo;
-import org.bouncycastle.crypto.params.ECKeyParameters;
-import org.bouncycastle.crypto.params.RSAKeyParameters;
-import org.bouncycastle.crypto.util.PublicKeyFactory;
+import org.bouncycastle.asn1.x9.X9ObjectIdentifiers;
 import org.bouncycastle.jce.provider.BouncyCastleProvider;
+import org.bouncycastle.openssl.PEMException;
 import org.bouncycastle.openssl.PEMParser;
 import org.bouncycastle.openssl.jcajce.JcaPEMKeyConverter;
 import org.bouncycastle.util.encoders.DecoderException;
@@ -45,69 +47,131 @@ public class Verifiers {
   }
 
   public static Verifier newVerifier(Key key) throws IOException, InvalidKeyException {
-
-    PublicKey publicKey = parsePublicKey(key);
-    if (key.getKeyType().equals("rsa") && key.getScheme().equals("rsassa-pss-sha256")) {
-      return new RsaPssVerifier(publicKey);
+    if (key == null) {
+      throw new InvalidKeyException("TUF key must not be null");
     }
-    if (isEcdsaKey(key) && key.getScheme().equals("ecdsa-sha2-nistp256")) {
-      return new EcdsaVerifier(publicKey);
+    var keyType = key.getKeyType();
+    var scheme = key.getScheme();
+    if ("rsa".equals(keyType) && "rsassa-pss-sha256".equals(scheme)) {
+      return new RsaPssVerifier(parseRsaPublicKey(key));
     }
-    if (key.getKeyType().equals("ed25519") && key.getScheme().equals("ed25519")) {
-      return new Ed25519Verifier(publicKey);
+    // Legacy keytype "ecdsa-sha2-nistp256" is accepted only for ecdsa-sha2-nistp256.
+    if (isEcdsaP256KeyType(keyType) && "ecdsa-sha2-nistp256".equals(scheme)) {
+      return new EcdsaVerifier(
+          parseEcdsaPublicKey(key, SECObjectIdentifiers.secp256r1), "SHA256withECDSA");
+    }
+    if ("ecdsa".equals(keyType) && "ecdsa-sha2-nistp384".equals(scheme)) {
+      return new EcdsaVerifier(
+          parseEcdsaPublicKey(key, SECObjectIdentifiers.secp384r1), "SHA384withECDSA");
+    }
+    if ("ed25519".equals(keyType) && "ed25519".equals(scheme)) {
+      return new Ed25519Verifier(parseEd25519PublicKey(key));
     }
     throw new InvalidKeyException(
-        "Unsupported tuf key type and scheme combination: "
-            + key.getKeyType()
-            + "/"
-            + key.getScheme());
+        "Unsupported tuf key type and scheme combination: " + keyType + "/" + scheme);
   }
 
-  private static PublicKey parsePublicKey(Key key) throws IOException, InvalidKeyException {
+  private static PublicKey parseRsaPublicKey(Key key) throws InvalidKeyException {
     var keyType = key.getKeyType();
-    if (keyType.equals("rsa") || isEcdsaKey(key)) {
-      try (PEMParser pemParser = new PEMParser(new StringReader(key.getKeyVal().get("public")))) {
-        var keyObj = pemParser.readObject(); // throws DecoderException
-        if (keyObj == null) {
-          throw new InvalidKeyException(
-              "tuf " + key.getKeyType() + " keys must be a single PEM encoded section");
-        }
-        if (keyObj instanceof SubjectPublicKeyInfo) {
-          var keyInfo = PublicKeyFactory.createKey((SubjectPublicKeyInfo) keyObj);
-          if ((keyType.equals("rsa") && keyInfo instanceof RSAKeyParameters)
-              || (isEcdsaKey(key) && keyInfo instanceof ECKeyParameters)) {
-            JcaPEMKeyConverter converter = new JcaPEMKeyConverter();
-            return converter.getPublicKey((SubjectPublicKeyInfo) keyObj);
-          }
-        }
+    var spki = parsePemSubjectPublicKeyInfo(getPublicKeyVal(key), keyType);
+    var algOid = spki.getAlgorithm().getAlgorithm();
+    if (!PKCSObjectIdentifiers.rsaEncryption.equals(algOid)
+        && !PKCSObjectIdentifiers.id_RSASSA_PSS.equals(algOid)) {
+      throw new InvalidKeyException("Could not parse PEM section into " + keyType + " public key");
+    }
+    return convertToPublicKey(spki, keyType);
+  }
+
+  private static PublicKey parseEcdsaPublicKey(Key key, ASN1ObjectIdentifier expectedCurveOid)
+      throws InvalidKeyException {
+    var keyType = key.getKeyType();
+    var spki = parsePemSubjectPublicKeyInfo(getPublicKeyVal(key), keyType);
+    var algId = spki.getAlgorithm();
+    if (!X9ObjectIdentifiers.id_ecPublicKey.equals(algId.getAlgorithm())) {
+      throw new InvalidKeyException("Could not parse PEM section into " + keyType + " public key");
+    }
+    var algParams = algId.getParameters();
+    if (!(algParams instanceof ASN1ObjectIdentifier)) {
+      throw new InvalidKeyException("tuf " + keyType + " keys must use named EC curve parameters");
+    }
+    if (!expectedCurveOid.equals(algParams)) {
+      throw new InvalidKeyException(
+          "EC public key curve OID "
+              + algParams
+              + " does not match expected curve OID "
+              + expectedCurveOid
+              + " for scheme "
+              + key.getScheme());
+    }
+    return convertToPublicKey(spki, keyType);
+  }
+
+  // tuf allows raw keys only for ed25519 (non PEM):
+  // https://github.com/theupdateframework/specification/blob/c51875f445d8a57efca9dadfbd5dbdece06d87e6/tuf-spec.md#key-objects--file-formats-keys
+  private static PublicKey parseEd25519PublicKey(Key key) throws InvalidKeyException {
+    byte[] keyContents;
+    try {
+      keyContents = Hex.decodeStrict(getPublicKeyVal(key));
+    } catch (DecoderException e) {
+      throw new InvalidKeyException("Could not parse hex encoded ed25519 public key", e);
+    }
+    var spki =
+        new SubjectPublicKeyInfo(
+            new AlgorithmIdentifier(EdECObjectIdentifiers.id_Ed25519), keyContents);
+    return convertToPublicKey(spki, key.getKeyType());
+  }
+
+  private static String getPublicKeyVal(Key key) throws InvalidKeyException {
+    var keyVal = key.getKeyVal();
+    var publicVal = keyVal != null ? keyVal.get("public") : null;
+    if (publicVal == null) {
+      throw new InvalidKeyException("tuf " + key.getKeyType() + " key is missing 'public' keyval");
+    }
+    return publicVal;
+  }
+
+  private static SubjectPublicKeyInfo parsePemSubjectPublicKeyInfo(String pem, String keyType)
+      throws InvalidKeyException {
+    try (PEMParser pemParser = new PEMParser(new StringReader(pem))) {
+      var keyObj = pemParser.readObject();
+      if (keyObj == null || pemParser.readPemObject() != null) {
+        throw new InvalidKeyException(
+            "tuf " + keyType + " keys must be a single PEM encoded section");
+      }
+      if (!(keyObj instanceof SubjectPublicKeyInfo)) {
         throw new InvalidKeyException(
             "Could not parse PEM section into " + keyType + " public key");
-      } catch (DecoderException e) {
-        throw new InvalidKeyException("Could not parse PEM section in " + keyType + " public key");
       }
-    }
-    // tuf allows raw keys only for ed25519 (non PEM):
-    // https://github.com/theupdateframework/specification/blob/c51875f445d8a57efca9dadfbd5dbdece06d87e6/tuf-spec.md#key-objects--file-formats-keys
-    else if (keyType.equals("ed25519")) {
-      byte[] keyContents;
-      try {
-        keyContents = Hex.decodeStrict(key.getKeyVal().get("public"));
-      } catch (DecoderException e) {
-        throw new InvalidKeyException("Could not parse hex encoded ed25519 public key");
+      var spki = (SubjectPublicKeyInfo) keyObj;
+      var keyData = spki.getPublicKeyData();
+      if (spki.getAlgorithm() == null
+          || keyData == null
+          || keyData.getPadBits() != 0
+          || keyData.getOctets().length == 0) {
+        throw new InvalidKeyException(
+            "Could not parse PEM section into " + keyType + " public key");
       }
-      var params =
-          new SubjectPublicKeyInfo(
-              new AlgorithmIdentifier(EdECObjectIdentifiers.id_Ed25519), keyContents);
-      JcaPEMKeyConverter converter = new JcaPEMKeyConverter();
-      return converter.getPublicKey(params);
-    } else {
-      throw new InvalidKeyException("Unsupported tuf key type" + key.getKeyType());
+      return spki;
+    } catch (IOException | RuntimeException e) {
+      throw new InvalidKeyException(
+          "Could not parse PEM section into " + keyType + " public key", e);
     }
   }
 
-  // this is a hack to handle keytypes of ecdsa-sha2-nistp256
+  private static PublicKey convertToPublicKey(SubjectPublicKeyInfo spki, String keyType)
+      throws InvalidKeyException {
+    try {
+      return new JcaPEMKeyConverter()
+          .setProvider(BouncyCastleProvider.PROVIDER_NAME)
+          .getPublicKey(spki);
+    } catch (PEMException e) {
+      throw new InvalidKeyException("Could not convert " + keyType + " public key", e);
+    }
+  }
+
+  // Legacy keytype compatibility for historical P-256 roots (only valid with ecdsa-sha2-nistp256);
   // context: https://github.com/awslabs/tough/issues/754
-  private static boolean isEcdsaKey(Key key) {
-    return key.getKeyType().equals("ecdsa-sha2-nistp256") || key.getKeyType().equals("ecdsa");
+  private static boolean isEcdsaP256KeyType(String keyType) {
+    return "ecdsa-sha2-nistp256".equals(keyType) || "ecdsa".equals(keyType);
   }
 }
