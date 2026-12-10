@@ -19,12 +19,14 @@ import com.google.common.io.Resources;
 import dev.sigstore.tuf.model.ImmutableKey;
 import dev.sigstore.tuf.model.Key;
 import java.io.StringWriter;
+import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
 import java.security.InvalidKeyException;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
 import java.security.Signature;
 import java.security.interfaces.ECPublicKey;
+import java.security.interfaces.RSAPublicKey;
 import java.security.spec.ECGenParameterSpec;
 import java.util.List;
 import java.util.Map;
@@ -33,6 +35,7 @@ import org.bouncycastle.asn1.ASN1ObjectIdentifier;
 import org.bouncycastle.asn1.DERBitString;
 import org.bouncycastle.asn1.DERNull;
 import org.bouncycastle.asn1.DERSequence;
+import org.bouncycastle.asn1.pkcs.PKCSObjectIdentifiers;
 import org.bouncycastle.asn1.sec.SECObjectIdentifiers;
 import org.bouncycastle.asn1.x509.AlgorithmIdentifier;
 import org.bouncycastle.asn1.x509.SubjectPublicKeyInfo;
@@ -68,6 +71,20 @@ public class VerifiersTest {
   @Test
   public void newVerifierRSA_mismatchedEcPemKey() throws Exception {
     var key = tufKey("rsa", "rsassa-pss-sha256", readResource(EC_PUB_PATH));
+    Assertions.assertThrows(InvalidKeyException.class, () -> Verifiers.newVerifier(key));
+  }
+
+  @Test
+  public void newVerifierRSA_evenExponentRejected() throws Exception {
+    var kpg = KeyPairGenerator.getInstance("RSA");
+    kpg.initialize(2048);
+    var pub = (RSAPublicKey) kpg.generateKeyPair().getPublic();
+    var badSpki =
+        new SubjectPublicKeyInfo(
+            new AlgorithmIdentifier(PKCSObjectIdentifiers.rsaEncryption, DERNull.INSTANCE),
+            new org.bouncycastle.asn1.pkcs.RSAPublicKey(
+                pub.getModulus(), BigInteger.valueOf(65536)));
+    var key = tufKey("rsa", "rsassa-pss-sha256", toPem(badSpki));
     Assertions.assertThrows(InvalidKeyException.class, () -> Verifiers.newVerifier(key));
   }
 
@@ -175,20 +192,56 @@ public class VerifiersTest {
     offCurve[48] = 0x01;
     offCurve[96] = 0x01;
 
+    // Construct a valid uncompressed P-384 point whose last byte is even (LSB == 0) so that
+    // wrapping it in a BIT STRING with padBits = 1 exercises the padBits != 0 guard rather than
+    // failing EC point decoding.
+    var ecPub = (ECPublicKey) generateEcKeyPair("secp384r1").getPublic();
+    var bcCurve = ECNamedCurveTable.getParameterSpec("secp384r1").getCurve();
+    var bcPoint = bcCurve.createPoint(ecPub.getW().getAffineX(), ecPub.getW().getAffineY());
+    if (ecPub.getW().getAffineY().testBit(0)) {
+      bcPoint = bcPoint.negate().normalize();
+    }
+    byte[] validEvenPoint = bcPoint.getEncoded(false);
+    Assertions.assertEquals(0, validEvenPoint[validEvenPoint.length - 1] & 1);
+    Assertions.assertTrue(
+        Verifiers.newVerifier(
+                tufKey(
+                    "ecdsa",
+                    "ecdsa-sha2-nistp384",
+                    toPem(new SubjectPublicKeyInfo(p384Alg, validEvenPoint))))
+            instanceof EcdsaVerifier);
+
     List<SubjectPublicKeyInfo> badPointSpkis =
         List.of(
             new SubjectPublicKeyInfo(p384Alg, new byte[0]),
             new SubjectPublicKeyInfo(p384Alg, new byte[] {0x00}),
             new SubjectPublicKeyInfo(p384Alg, new byte[] {0x04, 0x01, 0x02, 0x03}),
-            new SubjectPublicKeyInfo(p384Alg, offCurve),
-            SubjectPublicKeyInfo.getInstance(
-                new DERSequence(
-                    new ASN1Encodable[] {p384Alg, new DERBitString(new byte[] {0x04, 0x00}, 1)})));
+            new SubjectPublicKeyInfo(p384Alg, offCurve));
 
     for (SubjectPublicKeyInfo spki : badPointSpkis) {
       var key = tufKey("ecdsa", "ecdsa-sha2-nistp384", toPem(spki));
       Assertions.assertThrows(InvalidKeyException.class, () -> Verifiers.newVerifier(key));
     }
+
+    var nonZeroPadBitsSpki =
+        SubjectPublicKeyInfo.getInstance(
+            new DERSequence(new ASN1Encodable[] {p384Alg, new DERBitString(validEvenPoint, 1)}));
+    var padBitsEx =
+        Assertions.assertThrows(
+            InvalidKeyException.class,
+            () ->
+                Verifiers.newVerifier(
+                    tufKey("ecdsa", "ecdsa-sha2-nistp384", toPem(nonZeroPadBitsSpki))));
+    Assertions.assertNull(padBitsEx.getCause());
+  }
+
+  @Test
+  public void newVerifier_nonSubjectPublicKeyInfoPemRejected() throws Exception {
+    var privateKeyPem = toPem(generateEcKeyPair("secp384r1").getPrivate());
+    var key = tufKey("ecdsa", "ecdsa-sha2-nistp384", privateKeyPem);
+    var ex = Assertions.assertThrows(InvalidKeyException.class, () -> Verifiers.newVerifier(key));
+    Assertions.assertEquals("Could not parse PEM section into ecdsa public key", ex.getMessage());
+    Assertions.assertNull(ex.getCause());
   }
 
   @Test
@@ -248,6 +301,18 @@ public class VerifiersTest {
   public void newVerifierEd25519() throws Exception {
     var key = tufKey("ed25519", "ed25519", ED25519_PUB_HEX);
     Assertions.assertTrue(Verifiers.newVerifier(key) instanceof Ed25519Verifier);
+  }
+
+  @Test
+  public void newVerifierEd25519_invalidHexRejected() {
+    for (String badHex :
+        List.of("abc", "zz" + ED25519_PUB_HEX.substring(2), " " + ED25519_PUB_HEX + " ")) {
+      var key = tufKey("ed25519", "ed25519", badHex);
+      var ex = Assertions.assertThrows(InvalidKeyException.class, () -> Verifiers.newVerifier(key));
+      Assertions.assertEquals("Could not parse hex encoded ed25519 public key", ex.getMessage());
+    }
+    var wrongLengthKey = tufKey("ed25519", "ed25519", "deadbeef");
+    Assertions.assertThrows(InvalidKeyException.class, () -> Verifiers.newVerifier(wrongLengthKey));
   }
 
   @Test

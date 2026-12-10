@@ -161,7 +161,9 @@ public class Verifiers {
   private static PublicKey convertToPublicKey(SubjectPublicKeyInfo spki, String keyType)
       throws InvalidKeyException {
     try {
-      return new JcaPEMKeyConverter().getPublicKey(spki);
+      return new JcaPEMKeyConverter()
+          .setProvider(BouncyCastleProvider.PROVIDER_NAME)
+          .getPublicKey(spki);
     } catch (PEMException e) {
       throw new InvalidKeyException("Could not convert " + keyType + " public key", e);
     }
