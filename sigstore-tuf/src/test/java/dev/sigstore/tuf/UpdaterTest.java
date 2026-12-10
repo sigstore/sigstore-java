@@ -29,6 +29,8 @@ import static org.junit.jupiter.api.Assertions.fail;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.io.Resources;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import dev.sigstore.common.json.JsonParseException;
 import dev.sigstore.http.URIFormat;
 import dev.sigstore.tuf.encryption.Verifier;
@@ -40,7 +42,9 @@ import dev.sigstore.tuf.model.ImmutableSignature;
 import dev.sigstore.tuf.model.Key;
 import dev.sigstore.tuf.model.Role;
 import dev.sigstore.tuf.model.Root;
+import dev.sigstore.tuf.model.RootRole;
 import dev.sigstore.tuf.model.Signature;
+import dev.sigstore.tuf.model.Snapshot;
 import dev.sigstore.tuf.model.Targets;
 import io.github.netmikey.logunit.api.LogCapturer;
 import java.io.IOException;
@@ -76,6 +80,8 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.slf4j.event.Level;
 
 class UpdaterTest {
@@ -645,7 +651,7 @@ class UpdaterTest {
     assertThat(logs.getEvents())
         .anyMatch(
             e ->
-                e.getLevel() == Level.WARN
+                e.getLevel() == Level.DEBUG
                     && e.getMessage()
                         .contains(
                             "TUF: Cached timestamp failed verification, ignoring local copy:"));
@@ -805,6 +811,79 @@ class UpdaterTest {
     assertTrue(metaStore.findTimestamp().isEmpty());
     assertTrue(metaStore.findSnapshot().isEmpty());
     assertTrue(metaStore.findTargets().isEmpty());
+  }
+
+  @ParameterizedTest
+  @CsvSource({
+    "timestamp, '{\"signed\":', timestamp.json",
+    "timestamp, '', timestamp.json",
+    "timestamp, '{\"signed\":{\"_type\":\"snapshot\",\"spec_version\":\"1.0\",\"version\":3,\"expires\":\"2023-02-19T15:37:48Z\",\"meta\":{}},\"signatures\":[]}', timestamp.json",
+    "snapshot, '{\"signed\":', 3.snapshot.json",
+    "snapshot, '', 3.snapshot.json",
+    "targets, '{\"signed\":', 3.targets.json",
+    "targets, '', 3.targets.json",
+  })
+  public void testUpdateMeta_corruptLocalNonRootMeta_recoversFromRemote(
+      String role, String corruptContent, String remoteFile) throws Exception {
+    bootstrapLocalStore(
+        localStorePath,
+        "synthetic/test-template",
+        "2.root.json",
+        "timestamp.json",
+        "3.snapshot.json",
+        "3.targets.json");
+    Files.writeString(localStorePath.resolve(role + ".json"), corruptContent);
+    setupMirror("synthetic/test-template", "2.root.json", "timestamp.json");
+    if (!"timestamp.json".equals(remoteFile)) {
+      setupMirror("synthetic/test-template", remoteFile);
+    }
+
+    var updater = createTimeStaticUpdater(localStorePath, UPDATER_SYNTHETIC_TRUSTED_ROOT);
+    updater.updateMeta();
+    assertThat(logs.getEvents())
+        .anyMatch(
+            e ->
+                e.getLevel() == Level.DEBUG
+                    && e.getMessage()
+                        .contains(
+                            "TUF: Cached " + role + " failed to parse, ignoring local copy:"));
+
+    // Verify the repaired local file is readable by a fresh updater.
+    var fresh = createTimeStaticUpdater(localStorePath, UPDATER_SYNTHETIC_TRUSTED_ROOT);
+    assertEquals(3, fresh.getMetaStore().getTimestamp().getSignedMeta().getVersion());
+    assertEquals(3, fresh.getMetaStore().getSnapshot().getSignedMeta().getVersion());
+    assertEquals(3, fresh.getMetaStore().getTargets().getSignedMeta().getVersion());
+  }
+
+  @Test
+  public void testUpdateMeta_staleTargetsWithOldKey_replacesWithoutVerifying() throws Exception {
+    bootstrapLocalStore(
+        localStorePath,
+        "synthetic/test-template",
+        "2.root.json",
+        "timestamp.json",
+        "3.snapshot.json",
+        "1.targets.json");
+    // Simulate a cached older targets version signed by a rotated-out targets key.
+    Path localTargets = localStorePath.resolve("targets.json");
+    Files.writeString(
+        localTargets, Files.readString(localTargets).replace("\"sig\":\"", "\"sig\":\"00"));
+    setupMirror("synthetic/test-template", "2.root.json", "timestamp.json", "3.targets.json");
+
+    var updater = createTimeStaticUpdater(localStorePath, UPDATER_SYNTHETIC_TRUSTED_ROOT);
+    updater.updateMeta();
+    assertEquals(3, updater.getMetaStore().getTargets().getSignedMeta().getVersion());
+    assertThat(logs.getEvents()).noneMatch(e -> e.getMessage().contains("ignoring local copy"));
+  }
+
+  @Test
+  public void testUpdateMeta_corruptLocalRoot_failsClosed() throws Exception {
+    bootstrapLocalStore(localStorePath, "synthetic/test-template", "2.root.json");
+    Files.writeString(localStorePath.resolve("root.json"), "{\"signed\":");
+    setupMirror("synthetic/test-template", "2.root.json", "timestamp.json");
+
+    var updater = createTimeStaticUpdater(localStorePath, UPDATER_SYNTHETIC_TRUSTED_ROOT);
+    assertThrows(JsonParseException.class, updater::updateMeta);
   }
 
   @Test
@@ -1219,6 +1298,41 @@ class UpdaterTest {
       assertEquals(
           2, e.getRequiredSignatures(), "required signature count did not match expectations.");
     }
+  }
+
+  @Test
+  public void testVerifyDelegate_explicitRoleMismatchAndMissingRole_throwsTufException()
+      throws Exception {
+    Path templateDir = TestResources.TUF_TEST_DATA_DIRECTORY.resolve("synthetic/test-template");
+    Root root = TestResources.loadRoot(templateDir.resolve("2.root.json"));
+    Snapshot snapshot =
+        TUF_GSON
+            .get()
+            .fromJson(Files.readString(templateDir.resolve("3.snapshot.json")), Snapshot.class);
+    Targets targets =
+        TUF_GSON
+            .get()
+            .fromJson(Files.readString(templateDir.resolve("3.targets.json")), Targets.class);
+    var updater = createTimeStaticUpdater(localStorePath, UPDATER_SYNTHETIC_TRUSTED_ROOT);
+
+    assertDoesNotThrow(() -> updater.verifyDelegate(root, RootRole.SNAPSHOT, snapshot));
+
+    TufException mismatchEx =
+        assertThrows(
+            TufException.class, () -> updater.verifyDelegate(root, RootRole.TARGETS, snapshot));
+    assertThat(mismatchEx.getMessage()).contains("Metadata type mismatch");
+
+    JsonObject rootJson =
+        JsonParser.parseString(Files.readString(templateDir.resolve("2.root.json")))
+            .getAsJsonObject();
+    rootJson.getAsJsonObject("signed").getAsJsonObject("roles").remove(RootRole.TARGETS);
+    Root rootWithoutTargets = TUF_GSON.get().fromJson(rootJson, Root.class);
+
+    TufException missingRoleEx =
+        assertThrows(
+            TufException.class,
+            () -> updater.verifyDelegate(rootWithoutTargets, RootRole.TARGETS, targets));
+    assertThat(missingRoleEx.getMessage()).contains("Role 'targets' is missing");
   }
 
   @Test
