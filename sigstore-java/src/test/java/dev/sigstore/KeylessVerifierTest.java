@@ -19,24 +19,85 @@ import com.google.common.collect.ImmutableList;
 import com.google.common.hash.Hashing;
 import com.google.common.io.BaseEncoding;
 import com.google.common.io.Resources;
+import com.google.common.primitives.Bytes;
 import com.google.gson.JsonParser;
+import com.google.protobuf.ByteString;
+import com.google.protobuf.util.JsonFormat;
 import dev.sigstore.VerificationOptions.CTLogOptions;
 import dev.sigstore.VerificationOptions.CertificateMatcher;
 import dev.sigstore.VerificationOptions.TLogOptions;
 import dev.sigstore.bundle.Bundle;
 import dev.sigstore.bundle.ImmutableBundle;
+import dev.sigstore.bundle.ImmutableDsseEnvelope;
+import dev.sigstore.bundle.ImmutableMessageDigest;
+import dev.sigstore.bundle.ImmutableMessageSignature;
+import dev.sigstore.bundle.ImmutableSignature;
+import dev.sigstore.bundle.ImmutableTimestamp;
+import dev.sigstore.dsse.InTotoPayload;
+import dev.sigstore.encryption.certificates.Certificates;
 import dev.sigstore.encryption.signers.Signers;
+import dev.sigstore.proto.common.v1.HashAlgorithm;
+import dev.sigstore.proto.common.v1.HashOutput;
+import dev.sigstore.proto.common.v1.PublicKeyDetails;
+import dev.sigstore.proto.rekor.v2.HashedRekordLogEntryV002;
+import dev.sigstore.proto.rekor.v2.Verifier;
+import dev.sigstore.rekor.client.HashedRekordRequest;
+import dev.sigstore.rekor.client.ImmutableInclusionProof;
+import dev.sigstore.rekor.client.ImmutableRekorEntry;
+import dev.sigstore.rekor.client.ImmutableVerification;
 import dev.sigstore.rekor.client.RekorTypeException;
 import dev.sigstore.rekor.client.RekorVerificationException;
 import dev.sigstore.strings.StringMatcher;
 import dev.sigstore.testing.CertGenerator;
+import dev.sigstore.trustroot.ImmutableCertificateAuthority;
+import dev.sigstore.trustroot.ImmutableLogId;
+import dev.sigstore.trustroot.ImmutablePublicKey;
+import dev.sigstore.trustroot.ImmutableSigstoreTrustedRoot;
+import dev.sigstore.trustroot.ImmutableSubject;
+import dev.sigstore.trustroot.ImmutableTransparencyLog;
+import dev.sigstore.trustroot.ImmutableValidFor;
 import java.io.StringReader;
+import java.math.BigInteger;
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.KeyPair;
+import java.security.KeyPairGenerator;
+import java.security.Security;
+import java.security.Signature;
 import java.security.cert.X509Certificate;
+import java.security.spec.ECGenParameterSpec;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.Arrays;
+import java.util.Base64;
+import java.util.Date;
 import java.util.List;
+import java.util.Set;
 import java.util.stream.Stream;
+import org.bouncycastle.asn1.ASN1ObjectIdentifier;
+import org.bouncycastle.asn1.DERUTF8String;
+import org.bouncycastle.asn1.x500.X500Name;
+import org.bouncycastle.asn1.x509.BasicConstraints;
+import org.bouncycastle.asn1.x509.ExtendedKeyUsage;
+import org.bouncycastle.asn1.x509.Extension;
+import org.bouncycastle.asn1.x509.GeneralName;
+import org.bouncycastle.asn1.x509.GeneralNames;
+import org.bouncycastle.asn1.x509.KeyPurposeId;
+import org.bouncycastle.asn1.x509.KeyUsage;
+import org.bouncycastle.cert.jcajce.JcaCertStore;
+import org.bouncycastle.cert.jcajce.JcaX509CertificateConverter;
+import org.bouncycastle.cert.jcajce.JcaX509v3CertificateBuilder;
+import org.bouncycastle.cms.jcajce.JcaSignerInfoGeneratorBuilder;
+import org.bouncycastle.jce.provider.BouncyCastleProvider;
+import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder;
+import org.bouncycastle.operator.jcajce.JcaDigestCalculatorProviderBuilder;
+import org.bouncycastle.tsp.TSPAlgorithms;
+import org.bouncycastle.tsp.TimeStampRequestGenerator;
+import org.bouncycastle.tsp.TimeStampResponseGenerator;
+import org.bouncycastle.tsp.TimeStampTokenGenerator;
+import org.bouncycastle.util.encoders.Hex;
 import org.hamcrest.CoreMatchers;
 import org.hamcrest.MatcherAssert;
 import org.junit.jupiter.api.Assertions;
@@ -884,6 +945,576 @@ public class KeylessVerifierTest {
         ex.getMessage(),
         CoreMatchers.startsWith(
             "Provided artifact digest does not match digest used for verification"));
+  }
+
+  @Test
+  public void testVerify_ecdsaP384_bySha384Digest() throws Exception {
+    var bundleFile =
+        Resources.toString(
+            Resources.getResource(
+                "dev/sigstore/samples/bundles/PKIX_ECDSA_P384_SHA_384.sigstore.json"),
+            StandardCharsets.UTF_8);
+    var artifactBytes =
+        Resources.toByteArray(Resources.getResource("dev/sigstore/samples/bundles/artifact.txt"));
+    var sha384Digest = Hashing.sha384().hashBytes(artifactBytes).asBytes();
+
+    publicVerifier.verify(
+        sha384Digest, Bundle.from(new StringReader(bundleFile)), VerificationOptions.empty());
+
+    // Passing a SHA-256 digest for a SHA-384 bundle must fail.
+    var sha256Digest = Hashing.sha256().hashBytes(artifactBytes).asBytes();
+    var ex =
+        Assertions.assertThrows(
+            KeylessVerificationException.class,
+            () ->
+                publicVerifier.verify(
+                    sha256Digest,
+                    Bundle.from(new StringReader(bundleFile)),
+                    VerificationOptions.empty()));
+    MatcherAssert.assertThat(
+        ex.getMessage(),
+        CoreMatchers.startsWith(
+            "Provided artifact digest does not match digest used for verification"));
+  }
+
+  @Test
+  public void testVerify_ecdsaP384_noMessageDigestInBundle() throws Exception {
+    var bundleFile =
+        Resources.toString(
+            Resources.getResource(
+                "dev/sigstore/samples/bundles/PKIX_ECDSA_P384_SHA_384.sigstore.json"),
+            StandardCharsets.UTF_8);
+    var baseBundle = Bundle.from(new StringReader(bundleFile));
+    var bundleWithoutDigest =
+        ImmutableBundle.builder()
+            .from(baseBundle)
+            .messageSignature(
+                ImmutableMessageSignature.builder()
+                    .signature(baseBundle.getMessageSignature().orElseThrow().getSignature())
+                    .build())
+            .build();
+
+    var artifactBytes =
+        Resources.toByteArray(Resources.getResource("dev/sigstore/samples/bundles/artifact.txt"));
+    var sha384Digest = Hashing.sha384().hashBytes(artifactBytes).asBytes();
+    publicVerifier.verify(sha384Digest, bundleWithoutDigest, VerificationOptions.empty());
+
+    var sha256Digest = Hashing.sha256().hashBytes(artifactBytes).asBytes();
+    var ex =
+        Assertions.assertThrows(
+            KeylessVerificationException.class,
+            () ->
+                publicVerifier.verify(
+                    sha256Digest, bundleWithoutDigest, VerificationOptions.empty()));
+    Assertions.assertEquals(
+        "Signature could not be processed: Artifact digest must be 48 bytes", ex.getMessage());
+  }
+
+  @Test
+  public void testVerify_messageDigestAlgorithmMismatch() throws Exception {
+    var bundleFile =
+        Resources.toString(
+            Resources.getResource(
+                "dev/sigstore/samples/bundles/PKIX_ECDSA_P384_SHA_384.sigstore.json"),
+            StandardCharsets.UTF_8);
+    var baseBundle = Bundle.from(new StringReader(bundleFile));
+    var origSig = baseBundle.getMessageSignature().orElseThrow();
+    var mismatchedBundle =
+        ImmutableBundle.builder()
+            .from(baseBundle)
+            .messageSignature(
+                ImmutableMessageSignature.builder()
+                    .signature(origSig.getSignature())
+                    .messageDigest(
+                        ImmutableMessageDigest.builder()
+                            .hashAlgorithm(AlgorithmRegistry.HashAlgorithm.SHA2_256)
+                            .digest(origSig.getMessageDigest().orElseThrow().getDigest())
+                            .build())
+                    .build())
+            .build();
+
+    var artifactBytes =
+        Resources.toByteArray(Resources.getResource("dev/sigstore/samples/bundles/artifact.txt"));
+    var sha384Digest = Hashing.sha384().hashBytes(artifactBytes).asBytes();
+    var ex =
+        Assertions.assertThrows(
+            KeylessVerificationException.class,
+            () ->
+                publicVerifier.verify(sha384Digest, mismatchedBundle, VerificationOptions.empty()));
+    Assertions.assertEquals(
+        "Bundle message digest algorithm (SHA256) does not match expected hash algorithm (SHA384)",
+        ex.getMessage());
+  }
+
+  @Test
+  public void testVerify_rekorV2_logEntryDigestAlgorithmMismatch() throws Exception {
+    var originalBundleFile =
+        Resources.toString(
+            Resources.getResource(
+                "dev/sigstore/samples/bundles/bundle-with-rekor-v2-entry.sigstore"),
+            StandardCharsets.UTF_8);
+
+    var bundle = Bundle.from(new StringReader(originalBundleFile));
+    var canonicalizedBodyB64 = bundle.getEntries().get(0).getBody();
+    var decodedJson =
+        new String(Base64.getDecoder().decode(canonicalizedBodyB64), StandardCharsets.UTF_8);
+
+    var root = JsonParser.parseString(decodedJson).getAsJsonObject();
+    root.getAsJsonObject("spec")
+        .getAsJsonObject("hashedRekordV002")
+        .getAsJsonObject("data")
+        .addProperty("algorithm", "SHA2_384");
+    var modifiedB64 =
+        Base64.getEncoder().encodeToString(root.toString().getBytes(StandardCharsets.UTF_8));
+    var modifiedBundleFile = originalBundleFile.replace(canonicalizedBodyB64, modifiedB64);
+
+    var artifact = Resources.getResource("dev/sigstore/samples/bundles/artifact.txt").getPath();
+    var ex =
+        Assertions.assertThrows(
+            KeylessVerificationException.class,
+            () ->
+                stagingVerifier.verify(
+                    Path.of(artifact),
+                    Bundle.from(new StringReader(modifiedBundleFile)),
+                    VerificationOptions.empty()));
+    Assertions.assertEquals(
+        "Digest algorithm in log entry (SHA384) does not match expected hash algorithm (SHA256)",
+        ex.getMessage());
+  }
+
+  @Test
+  public void testVerify_dsseRekorV2_logEntryDigestAlgorithmMismatch() throws Exception {
+    var originalBundleFile =
+        Resources.toString(
+            Resources.getResource("dev/sigstore/samples/bundles/bundle.dsse.rekor-v2.sigstore"),
+            StandardCharsets.UTF_8);
+
+    var bundle = Bundle.from(new StringReader(originalBundleFile));
+    var canonicalizedBodyB64 = bundle.getEntries().get(0).getBody();
+    var decodedJson =
+        new String(Base64.getDecoder().decode(canonicalizedBodyB64), StandardCharsets.UTF_8);
+
+    var root = JsonParser.parseString(decodedJson).getAsJsonObject();
+    root.getAsJsonObject("spec")
+        .getAsJsonObject("hashedRekordV002")
+        .getAsJsonObject("data")
+        .addProperty("algorithm", "SHA2_384");
+    var modifiedB64 =
+        Base64.getEncoder().encodeToString(root.toString().getBytes(StandardCharsets.UTF_8));
+    var modifiedBundleFile = originalBundleFile.replace(canonicalizedBodyB64, modifiedB64);
+
+    var artifact = Resources.getResource("dev/sigstore/samples/bundles/artifact.txt").getPath();
+    var ex =
+        Assertions.assertThrows(
+            KeylessVerificationException.class,
+            () ->
+                publicVerifier.verify(
+                    Path.of(artifact),
+                    Bundle.from(new StringReader(modifiedBundleFile)),
+                    VerificationOptions.empty()));
+    Assertions.assertEquals(
+        "Digest algorithm in log entry (SHA384) does not match expected hash algorithm (SHA256)",
+        ex.getMessage());
+  }
+
+  @Test
+  public void testVerify_dsse_subjectDigestWrongLengthRejected() throws Exception {
+    var originalBundleFile =
+        Resources.toString(
+            Resources.getResource("dev/sigstore/samples/bundles/bundle.dsse.rekor-v2.sigstore"),
+            StandardCharsets.UTF_8);
+    var baseBundle = Bundle.from(new StringReader(originalBundleFile));
+    var origEnvelope = baseBundle.getDsseEnvelope().orElseThrow();
+
+    // Put a 16-byte hex digest under the "sha256" key and pass the exact same 16 bytes as
+    // artifactDigest; verification must reject the wrong-length subject digest rather than
+    // matching it and failing later on the DSSE signature.
+    String shortHex = "ab".repeat(16);
+    byte[] shortDigest = Hex.decodeStrict(shortHex);
+    String badStatementJson =
+        "{\"_type\":\"https://in-toto.io/Statement/v1\",\"subject\":[{\"name\":\"artifact.txt\",\"digest\":{\"sha256\":\""
+            + shortHex
+            + "\"}}],\"predicateType\":\"https://example.com/predicate/v1\",\"predicate\":{}}";
+    var modifiedBundle =
+        ImmutableBundle.builder()
+            .from(baseBundle)
+            .dsseEnvelope(
+                ImmutableDsseEnvelope.builder()
+                    .from(origEnvelope)
+                    .payload(badStatementJson.getBytes(StandardCharsets.UTF_8))
+                    .build())
+            .build();
+
+    var ex =
+        Assertions.assertThrows(
+            KeylessVerificationException.class,
+            () -> publicVerifier.verify(shortDigest, modifiedBundle, VerificationOptions.empty()));
+    MatcherAssert.assertThat(
+        ex.getMessage(),
+        CoreMatchers.startsWith(
+            "Provided artifact digest does not match any subject sha256 digests in DSSE payload"));
+  }
+
+  @Test
+  public void testVerify_ecdsaP384_ephemeralCertAndP384RekorV1Tlog(@TempDir Path tempDir)
+      throws Exception {
+    verifySyntheticP384EndToEnd(tempDir, false, false);
+  }
+
+  @Test
+  public void testVerify_ecdsaP384_ephemeralCertAndP384RekorV2Tlog(@TempDir Path tempDir)
+      throws Exception {
+    verifySyntheticP384EndToEnd(tempDir, true, false);
+  }
+
+  @Test
+  public void testVerify_ecdsaP384_dsseAndP384RekorV2Tlog(@TempDir Path tempDir) throws Exception {
+    verifySyntheticP384EndToEnd(tempDir, true, true);
+  }
+
+  private static void verifySyntheticP384EndToEnd(Path tempDir, boolean rekorV2, boolean dsse)
+      throws Exception {
+    Security.addProvider(new BouncyCastleProvider());
+    var kpg = KeyPairGenerator.getInstance("EC");
+    kpg.initialize(new ECGenParameterSpec("secp384r1"));
+
+    Instant now = Instant.now().truncatedTo(java.time.temporal.ChronoUnit.SECONDS);
+    String signerEmail = "p384@example.com";
+    String oidcIssuer = "https://issuer.example.com";
+
+    // Fulcio CA (P-384) and ephemeral leaf cert (P-384)
+    KeyPair caKp = kpg.generateKeyPair();
+    X500Name caName = new X500Name("CN=test-p384-ca,O=sigstore-test");
+    X509Certificate caCert =
+        new JcaX509CertificateConverter()
+            .getCertificate(
+                new JcaX509v3CertificateBuilder(
+                        caName,
+                        BigInteger.ONE,
+                        Date.from(now.minus(Duration.ofHours(1))),
+                        Date.from(now.plus(Duration.ofHours(1))),
+                        caName,
+                        caKp.getPublic())
+                    .addExtension(Extension.basicConstraints, true, new BasicConstraints(true))
+                    .addExtension(
+                        Extension.keyUsage,
+                        true,
+                        new KeyUsage(KeyUsage.keyCertSign | KeyUsage.cRLSign))
+                    .build(
+                        new JcaContentSignerBuilder("SHA384withECDSA").build(caKp.getPrivate())));
+
+    KeyPair leafKp = kpg.generateKeyPair();
+    X509Certificate leafCert =
+        new JcaX509CertificateConverter()
+            .getCertificate(
+                new JcaX509v3CertificateBuilder(
+                        caName,
+                        BigInteger.TWO,
+                        Date.from(now.minus(Duration.ofMinutes(1))),
+                        Date.from(now.plus(Duration.ofMinutes(10))),
+                        new X500Name(""),
+                        leafKp.getPublic())
+                    .addExtension(Extension.basicConstraints, true, new BasicConstraints(false))
+                    .addExtension(Extension.keyUsage, true, new KeyUsage(KeyUsage.digitalSignature))
+                    .addExtension(
+                        Extension.extendedKeyUsage,
+                        false,
+                        new ExtendedKeyUsage(KeyPurposeId.id_kp_codeSigning))
+                    .addExtension(
+                        Extension.subjectAlternativeName,
+                        true,
+                        new GeneralNames(new GeneralName(GeneralName.rfc822Name, signerEmail)))
+                    .addExtension(
+                        new ASN1ObjectIdentifier("1.3.6.1.4.1.57264.1.8"),
+                        false,
+                        new DERUTF8String(oidcIssuer).getEncoded())
+                    .build(
+                        new JcaContentSignerBuilder("SHA384withECDSA").build(caKp.getPrivate())));
+
+    // Artifact and SHA-384 signature (either direct messageSignature or in-toto DSSE envelope)
+    byte[] artifactBytes = "ecdsa p-384 test artifact\n".getBytes(StandardCharsets.UTF_8);
+    Path artifactPath = tempDir.resolve("artifact.txt");
+    Files.write(artifactPath, artifactBytes);
+    byte[] sha384Digest = Hashing.sha384().hashBytes(artifactBytes).asBytes();
+    Signature artifactSigner = Signature.getInstance("SHA384withECDSA");
+    artifactSigner.initSign(leafKp.getPrivate());
+
+    byte[] logEntryDigest;
+    byte[] artifactSig;
+    Bundle.DsseEnvelope dsseEnvelope = null;
+    if (dsse) {
+      String statementJson =
+          "{\"_type\":\"https://in-toto.io/Statement/v1\",\"subject\":[{\"name\":\"artifact.txt\",\"digest\":{\"sha384\":\""
+              + Hex.toHexString(sha384Digest)
+              + "\"}}],\"predicateType\":\"https://example.com/predicate/v1\",\"predicate\":{}}";
+      byte[] payloadBytes = statementJson.getBytes(StandardCharsets.UTF_8);
+      var unsignedEnvelope =
+          ImmutableDsseEnvelope.builder()
+              .payloadType(InTotoPayload.PAYLOAD_TYPE)
+              .payload(payloadBytes)
+              .addSignatures(ImmutableSignature.builder().sig(new byte[0]).build())
+              .build();
+      byte[] pae = unsignedEnvelope.getPAE();
+      artifactSigner.update(pae);
+      artifactSig = artifactSigner.sign();
+      dsseEnvelope =
+          ImmutableDsseEnvelope.builder()
+              .payloadType(InTotoPayload.PAYLOAD_TYPE)
+              .payload(payloadBytes)
+              .addSignatures(ImmutableSignature.builder().sig(artifactSig).build())
+              .build();
+      logEntryDigest = Hashing.sha384().hashBytes(pae).asBytes();
+    } else {
+      artifactSigner.update(artifactBytes);
+      artifactSig = artifactSigner.sign();
+      logEntryDigest = sha384Digest;
+    }
+
+    // P-384 Rekor transparency log
+    KeyPair tlogKp = kpg.generateKeyPair();
+    byte[] tlogSpki = tlogKp.getPublic().getEncoded();
+    byte[] tlogLogId = Hashing.sha256().hashBytes(tlogSpki).asBytes();
+    byte[] tlogKeyHint = Arrays.copyOfRange(tlogLogId, 0, 4);
+    String tlogHost = "rekor-p384.example.com";
+    var tlog =
+        ImmutableTransparencyLog.builder()
+            .baseUrl(URI.create("https://" + tlogHost))
+            .hashAlgorithm("SHA2_256")
+            .logId(ImmutableLogId.builder().keyId(tlogLogId).build())
+            .publicKey(
+                ImmutablePublicKey.builder()
+                    .rawBytes(tlogSpki)
+                    .keyDetails("PKIX_ECDSA_P384_SHA_384")
+                    .validFor(
+                        ImmutableValidFor.builder().start(now.minus(Duration.ofHours(1))).build())
+                    .build())
+            .build();
+
+    byte[] canonicalBodyBytes;
+    if (!rekorV2) {
+      canonicalBodyBytes =
+          HashedRekordRequest.newHashedRekordRequest(
+                  sha384Digest,
+                  AlgorithmRegistry.HashAlgorithm.SHA2_384,
+                  Certificates.toPemBytes(leafCert),
+                  artifactSig)
+              .toJsonPayload()
+              .getBytes(StandardCharsets.UTF_8);
+    } else {
+      var hrV2 =
+          HashedRekordLogEntryV002.newBuilder()
+              .setData(
+                  HashOutput.newBuilder()
+                      .setAlgorithm(HashAlgorithm.SHA2_384)
+                      .setDigest(ByteString.copyFrom(logEntryDigest)))
+              .setSignature(
+                  dev.sigstore.proto.rekor.v2.Signature.newBuilder()
+                      .setContent(ByteString.copyFrom(artifactSig))
+                      .setVerifier(
+                          Verifier.newBuilder()
+                              .setKeyDetails(PublicKeyDetails.PKIX_ECDSA_P384_SHA_384)
+                              .setX509Certificate(
+                                  dev.sigstore.proto.common.v1.X509Certificate.newBuilder()
+                                      .setRawBytes(ByteString.copyFrom(leafCert.getEncoded())))))
+              .build();
+      String hrV2Json = JsonFormat.printer().omittingInsignificantWhitespace().print(hrV2);
+      String bodyJson =
+          "{\"apiVersion\":\"0.0.2\",\"kind\":\"hashedrekord\",\"spec\":{\"hashedRekordV002\":"
+              + hrV2Json
+              + "}}";
+      canonicalBodyBytes = bodyJson.getBytes(StandardCharsets.UTF_8);
+    }
+
+    String bodyB64 = Base64.getEncoder().encodeToString(canonicalBodyBytes);
+    byte[] rootHash =
+        Hashing.sha256()
+            .newHasher()
+            .putByte((byte) 0x00)
+            .putBytes(canonicalBodyBytes)
+            .hash()
+            .asBytes();
+    String cpHeader = tlogHost + "\n1\n" + Base64.getEncoder().encodeToString(rootHash) + "\n";
+    Signature tlogSigner = Signature.getInstance("SHA384withECDSA");
+    tlogSigner.initSign(tlogKp.getPrivate());
+    tlogSigner.update(cpHeader.getBytes(StandardCharsets.UTF_8));
+    byte[] cpSig = tlogSigner.sign();
+    String checkpoint =
+        cpHeader
+            + "\n\u2014 "
+            + tlogHost
+            + " "
+            + Base64.getEncoder().encodeToString(Bytes.concat(tlogKeyHint, cpSig))
+            + "\n";
+
+    var inclusionProof =
+        ImmutableInclusionProof.builder()
+            .logIndex(0L)
+            .treeSize(1L)
+            .rootHash(Hex.toHexString(rootHash))
+            .checkpoint(checkpoint)
+            .build();
+    var baseEntry =
+        ImmutableRekorEntry.builder()
+            .body(bodyB64)
+            .integratedTime(rekorV2 ? 0L : now.getEpochSecond())
+            .logID(Hex.toHexString(tlogLogId))
+            .logIndex(0L)
+            .verification(ImmutableVerification.builder().inclusionProof(inclusionProof).build())
+            .build();
+
+    var entry = baseEntry;
+    if (!rekorV2) {
+      tlogSigner.initSign(tlogKp.getPrivate());
+      tlogSigner.update(baseEntry.getSignableContent());
+      byte[] setSig = tlogSigner.sign();
+      entry =
+          ImmutableRekorEntry.builder()
+              .from(baseEntry)
+              .verification(
+                  ImmutableVerification.builder()
+                      .inclusionProof(inclusionProof)
+                      .signedEntryTimestamp(Base64.getEncoder().encodeToString(setSig))
+                      .build())
+              .build();
+    }
+
+    var trustedRootBuilder =
+        ImmutableSigstoreTrustedRoot.builder()
+            .addCAs(
+                ImmutableCertificateAuthority.builder()
+                    .subject(
+                        ImmutableSubject.builder()
+                            .commonName("test-p384-ca")
+                            .organization("sigstore-test")
+                            .build())
+                    .uri(URI.create("https://fulcio.example.com"))
+                    .certPath(Certificates.toCertPath(caCert))
+                    .validFor(
+                        ImmutableValidFor.builder().start(now.minus(Duration.ofHours(1))).build())
+                    .build())
+            .addTLogs(tlog);
+
+    var bundleBuilder =
+        ImmutableBundle.builder().certPath(Certificates.toCertPath(leafCert)).addEntries(entry);
+    if (dsse) {
+      bundleBuilder.dsseEnvelope(dsseEnvelope);
+    } else {
+      bundleBuilder.messageSignature(
+          Bundle.MessageSignature.of(
+              AlgorithmRegistry.HashAlgorithm.SHA2_384, sha384Digest, artifactSig));
+    }
+
+    if (rekorV2) {
+      // P-384 TSA signing an RFC 3161 timestamp with SHA-384 message imprint
+      KeyPair tsaRootKp = kpg.generateKeyPair();
+      X500Name tsaRootName = new X500Name("CN=test-p384-tsa-root,O=sigstore-test");
+      X509Certificate tsaRootCert =
+          new JcaX509CertificateConverter()
+              .getCertificate(
+                  new JcaX509v3CertificateBuilder(
+                          tsaRootName,
+                          BigInteger.TEN,
+                          Date.from(now.minus(Duration.ofHours(1))),
+                          Date.from(now.plus(Duration.ofHours(1))),
+                          tsaRootName,
+                          tsaRootKp.getPublic())
+                      .addExtension(Extension.basicConstraints, true, new BasicConstraints(true))
+                      .addExtension(
+                          Extension.keyUsage,
+                          true,
+                          new KeyUsage(KeyUsage.keyCertSign | KeyUsage.cRLSign))
+                      .build(
+                          new JcaContentSignerBuilder("SHA384withECDSA")
+                              .build(tsaRootKp.getPrivate())));
+
+      KeyPair tsaLeafKp = kpg.generateKeyPair();
+      X509Certificate tsaLeafCert =
+          new JcaX509CertificateConverter()
+              .getCertificate(
+                  new JcaX509v3CertificateBuilder(
+                          tsaRootName,
+                          BigInteger.valueOf(11),
+                          Date.from(now.minus(Duration.ofHours(1))),
+                          Date.from(now.plus(Duration.ofHours(1))),
+                          new X500Name("CN=test-p384-tsa,O=sigstore-test"),
+                          tsaLeafKp.getPublic())
+                      .addExtension(Extension.basicConstraints, true, new BasicConstraints(false))
+                      .addExtension(
+                          Extension.keyUsage, true, new KeyUsage(KeyUsage.digitalSignature))
+                      .addExtension(
+                          Extension.extendedKeyUsage,
+                          true,
+                          new ExtendedKeyUsage(KeyPurposeId.id_kp_timeStamping))
+                      .build(
+                          new JcaContentSignerBuilder("SHA384withECDSA")
+                              .build(tsaRootKp.getPrivate())));
+
+      var digestCalcProvider = new JcaDigestCalculatorProviderBuilder().setProvider("BC").build();
+      var signerInfoGen =
+          new JcaSignerInfoGeneratorBuilder(digestCalcProvider)
+              .build(
+                  new JcaContentSignerBuilder("SHA384withECDSA")
+                      .setProvider("BC")
+                      .build(tsaLeafKp.getPrivate()),
+                  tsaLeafCert);
+      var tokenGen =
+          new TimeStampTokenGenerator(
+              signerInfoGen,
+              digestCalcProvider.get(
+                  new org.bouncycastle.asn1.x509.AlgorithmIdentifier(TSPAlgorithms.SHA384)),
+              new ASN1ObjectIdentifier("1.2.3.4"));
+      tokenGen.addCertificates(new JcaCertStore(List.of(tsaLeafCert)));
+      var tsReqGen = new TimeStampRequestGenerator();
+      tsReqGen.setCertReq(true);
+      var tsReq =
+          tsReqGen.generate(
+              TSPAlgorithms.SHA384, Hashing.sha384().hashBytes(artifactSig).asBytes());
+      var tsResp =
+          new TimeStampResponseGenerator(tokenGen, Set.of(TSPAlgorithms.SHA384))
+              .generate(tsReq, BigInteger.ONE, Date.from(now));
+
+      bundleBuilder.addTimestamps(
+          ImmutableTimestamp.builder().rfc3161Timestamp(tsResp.getEncoded()).build());
+      trustedRootBuilder.addTSAs(
+          ImmutableCertificateAuthority.builder()
+              .subject(
+                  ImmutableSubject.builder()
+                      .commonName("test-p384-tsa-root")
+                      .organization("sigstore-test")
+                      .build())
+              .uri(URI.create("https://tsa.example.com"))
+              .certPath(Certificates.toCertPath(List.of(tsaLeafCert, tsaRootCert)))
+              .validFor(ImmutableValidFor.builder().start(now.minus(Duration.ofHours(1))).build())
+              .build());
+    }
+
+    var trustedRoot = trustedRootBuilder.build();
+    var verifier = KeylessVerifier.builder().trustedRootProvider(() -> trustedRoot).build();
+    var options =
+        VerificationOptions.builder()
+            .ctLogOptions(CTLogOptions.builder().isEnabled(false).build())
+            .addCertificateMatchers(
+                CertificateMatcher.fulcio()
+                    .subjectAlternativeName(StringMatcher.string(signerEmail))
+                    .issuer(StringMatcher.string(oidcIssuer))
+                    .build())
+            .build();
+
+    var bundle = bundleBuilder.build();
+    verifier.verify(artifactPath, bundle, options);
+    verifier.verify(sha384Digest, bundle, options);
+
+    byte[] sha256Digest = Hashing.sha256().hashBytes(artifactBytes).asBytes();
+    var wrongDigestEx =
+        Assertions.assertThrows(
+            KeylessVerificationException.class,
+            () -> verifier.verify(sha256Digest, bundle, options));
+    MatcherAssert.assertThat(
+        wrongDigestEx.getMessage(),
+        CoreMatchers.startsWith(
+            dsse
+                ? "Provided artifact digest does not match any subject sha384 digests in DSSE payload"
+                : "Provided artifact digest does not match digest used for verification"));
   }
 
   // A real SLSA build-provenance attestation from a GitHub *private* repository: no
