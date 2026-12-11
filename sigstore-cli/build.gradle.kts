@@ -9,7 +9,7 @@ plugins {
 dependencies {
     implementation(project(":sigstore-java"))
     implementation("info.picocli:picocli:4.7.6")
-    implementation("com.google.guava:guava:33.7.2-jre")
+    implementation("org.bouncycastle:bcprov-jdk18on:1.86")
 
     implementation(platform("com.google.oauth-client:google-oauth-client-bom:1.39.0"))
     implementation("com.google.oauth-client:google-oauth-client")
