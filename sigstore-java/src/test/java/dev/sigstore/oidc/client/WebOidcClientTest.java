@@ -16,11 +16,15 @@
 package dev.sigstore.oidc.client;
 
 import com.gargoylesoftware.htmlunit.WebClient;
+import com.google.common.io.Resources;
 import dev.sigstore.testing.MockOAuth2ServerExtension;
 import dev.sigstore.trustroot.Service;
 import io.github.netmikey.logunit.api.LogCapturer;
 import java.net.URI;
+import java.nio.charset.StandardCharsets;
 import java.util.Map;
+import no.nav.security.mock.oauth2.MockOAuth2Server;
+import no.nav.security.mock.oauth2.OAuth2Config;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
@@ -46,6 +50,38 @@ public class WebOidcClientTest {
       var eid = oidcClient.getIDToken(System.getenv());
       Assertions.assertEquals(
           MockOAuth2ServerExtension.DEFAULT_CONFIGURED_EMAIL, eid.getSubjectAlternativeName());
+    }
+  }
+
+  @Test
+  public void testAuthFlow_verifyTokenDisabled() throws Exception {
+    // the mock server signs tokens with ES384, which IdTokenVerifier does not support
+    String config =
+        Resources.toString(
+            Resources.getResource("dev/sigstore/oidc/server/config-es384.json"),
+            StandardCharsets.UTF_8);
+    var es384Server = new MockOAuth2Server(OAuth2Config.Companion.fromJson(config));
+    es384Server.start();
+
+    try (var webClient = new WebClient()) {
+      var issuer = Service.of(es384Server.issuerUrl("test-default").uri(), 1);
+      var oidcClient =
+          WebOidcClient.builder().setIssuer(issuer).setBrowser(webClient::getPage).build();
+      var exception =
+          Assertions.assertThrows(OidcException.class, () -> oidcClient.getIDToken(Map.of()));
+      Assertions.assertEquals("id token could not be verified", exception.getMessage());
+
+      var noVerifyClient =
+          WebOidcClient.builder()
+              .setIssuer(issuer)
+              .setBrowser(webClient::getPage)
+              .setVerifyToken(false)
+              .build();
+      var eid = noVerifyClient.getIDToken(Map.of());
+      Assertions.assertEquals(
+          MockOAuth2ServerExtension.DEFAULT_CONFIGURED_EMAIL, eid.getSubjectAlternativeName());
+    } finally {
+      es384Server.shutdown();
     }
   }
 

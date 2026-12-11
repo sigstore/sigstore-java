@@ -1,0 +1,23 @@
+{
+  "tokenProvider" : {
+    "keyProvider" : {
+      "algorithm" : "ES384"
+    }
+  },
+  "tokenCallbacks" : [
+    {
+      "issuerId": "test-default",
+      "tokenExpiry": 120,
+      "requestMappings": [
+        {
+          "requestParam": "client_id",
+          "match": "sigstore",
+          "claims": {
+            "audience": "sigstore",
+            "email": "test.person@test.com",
+            "email_verified": true
+          }
+        }
+      ]
+    }]
+}
