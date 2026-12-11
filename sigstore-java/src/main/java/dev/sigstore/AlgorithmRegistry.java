@@ -19,22 +19,48 @@ import java.math.BigInteger;
 import java.security.PublicKey;
 import java.security.interfaces.ECPublicKey;
 import java.security.interfaces.RSAPublicKey;
+import java.security.spec.ECFieldFp;
+import java.security.spec.ECParameterSpec;
+import java.security.spec.ECPoint;
+import java.security.spec.EllipticCurve;
 import java.util.Map;
+import org.bouncycastle.asn1.sec.SECNamedCurves;
 
 public class AlgorithmRegistry {
 
-  // order to differentiate between the various ec curves
-  private static final Map<BigInteger, SigningAlgorithm> ECDSA_ORDERS =
-      Map.of(
-          new BigInteger(
-                  "115792089210356248762697446949407573529996955224135760342422259061068512044369"),
-              SigningAlgorithm.PKIX_ECDSA_P256_SHA_256,
-          new BigInteger(
-                  "39402006196394479212279040100143613805079739270465446667946905279627659399113263569398956308152294913554433653942643"),
-              SigningAlgorithm.PKIX_ECDSA_P384_SHA_384,
-          new BigInteger(
-                  "6864797660130609714981900799081393217269435300143305409394463459185543183397655394245057746333217197532963996371363321113864768612440380340372808892707005449"),
-              SigningAlgorithm.PKIX_ECDSA_P521_SHA_512);
+  // Curve domain parameters keyed by order to match NIST curves without accepting forged curves
+  // that happen to share an order.
+  private static final Map<BigInteger, Map.Entry<ECParameterSpec, SigningAlgorithm>> ECDSA_CURVES =
+      Map.ofEntries(
+          curveEntry("secp256r1", SigningAlgorithm.PKIX_ECDSA_P256_SHA_256),
+          curveEntry("secp384r1", SigningAlgorithm.PKIX_ECDSA_P384_SHA_384),
+          curveEntry("secp521r1", SigningAlgorithm.PKIX_ECDSA_P521_SHA_512));
+
+  private static Map.Entry<BigInteger, Map.Entry<ECParameterSpec, SigningAlgorithm>> curveEntry(
+      String curveName, SigningAlgorithm algorithm) {
+    var x9 = SECNamedCurves.getByName(curveName);
+    if (x9 == null) {
+      throw new IllegalStateException("Unknown EC curve: " + curveName);
+    }
+    var curve = x9.getCurve();
+    var field = new ECFieldFp(curve.getField().getCharacteristic());
+    var ellipticCurve =
+        new EllipticCurve(field, curve.getA().toBigInteger(), curve.getB().toBigInteger());
+    var g = x9.getG().normalize();
+    var generator =
+        new ECPoint(g.getAffineXCoord().toBigInteger(), g.getAffineYCoord().toBigInteger());
+    var spec = new ECParameterSpec(ellipticCurve, generator, x9.getN(), x9.getH().intValueExact());
+    return Map.entry(spec.getOrder(), Map.entry(spec, algorithm));
+  }
+
+  private static boolean matchesCurve(ECParameterSpec actual, ECParameterSpec expected) {
+    // Keep expected as the equals() receiver so custom/forged subclasses cannot spoof matches
+    // (including order, since Map lookup calls equals() on the lookup key).
+    return actual.getCofactor() == expected.getCofactor()
+        && expected.getOrder().equals(actual.getOrder())
+        && expected.getCurve().equals(actual.getCurve())
+        && expected.getGenerator().equals(actual.getGenerator());
+  }
 
   /**
    * Determine the signing algorithm based on the public key.
@@ -65,12 +91,22 @@ public class AlgorithmRegistry {
     if ("EC".equals(algorithm) || "ECDSA".equals(algorithm)) {
       if (publicKey instanceof ECPublicKey) {
         var ecKey = (ECPublicKey) publicKey;
-        var order = ecKey.getParams().getOrder();
-        var signingAlgorithm = ECDSA_ORDERS.get(order);
-        if (signingAlgorithm == null) {
+        var params = ecKey.getParams();
+        if (params == null) {
+          throw new UnsupportedAlgorithmException("EC key is missing curve parameters");
+        }
+        var order = params.getOrder();
+        if (order == null) {
+          throw new UnsupportedAlgorithmException("EC key is missing curve order");
+        }
+        var curveEntry = ECDSA_CURVES.get(order);
+        if (curveEntry == null) {
           throw new UnsupportedAlgorithmException("Unsupported EC key with order: " + order);
         }
-        return signingAlgorithm;
+        if (!matchesCurve(params, curveEntry.getKey())) {
+          throw new UnsupportedAlgorithmException("Unsupported EC curve parameters");
+        }
+        return curveEntry.getValue();
       }
       throw new IllegalStateException("EC/ECDSA key must be an instance of ECPublicKey");
     }
