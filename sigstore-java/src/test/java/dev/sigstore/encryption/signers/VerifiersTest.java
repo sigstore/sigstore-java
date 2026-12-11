@@ -15,12 +15,15 @@
  */
 package dev.sigstore.encryption.signers;
 
+import com.google.common.hash.Hashing;
 import dev.sigstore.UnsupportedAlgorithmException;
 import java.nio.charset.StandardCharsets;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
 import java.security.Security;
 import java.security.Signature;
+import java.security.SignatureException;
+import java.security.spec.ECGenParameterSpec;
 import org.bouncycastle.jce.provider.BouncyCastleProvider;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
@@ -65,6 +68,32 @@ public class VerifiersTest {
     Assertions.assertEquals(
         "Cannot verify signatures for non-Ed25519 EdDSA key types, this client only supports RSA, ECDSA, and Ed25519 verification",
         exception.getMessage());
+  }
+
+  @Test
+  public void verify_ecdsaP384_rejectsWrongDigestLength() throws Exception {
+    var kpg = KeyPairGenerator.getInstance("EC");
+    kpg.initialize(new ECGenParameterSpec("secp384r1"));
+    var kp = kpg.generateKeyPair();
+    var signature = genSignature(kp, "SHA384withECDSA");
+    var verifier = Verifiers.newVerifier(kp.getPublic());
+
+    var sha256Digest = Hashing.sha256().hashBytes(CONTENT).asBytes();
+    var ex =
+        Assertions.assertThrows(
+            SignatureException.class, () -> verifier.verifyDigest(sha256Digest, signature));
+    Assertions.assertEquals("Artifact digest must be 48 bytes", ex.getMessage());
+  }
+
+  @Test
+  public void verify_ecdsaP384_rejectsSha256Signature() throws Exception {
+    var kpg = KeyPairGenerator.getInstance("EC");
+    kpg.initialize(new ECGenParameterSpec("secp384r1"));
+    var kp = kpg.generateKeyPair();
+    var sha256Signature = genSignature(kp, "SHA256withECDSA");
+    var verifier = Verifiers.newVerifier(kp.getPublic());
+
+    Assertions.assertFalse(verifier.verify(CONTENT, sha256Signature));
   }
 
   @Test

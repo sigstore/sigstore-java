@@ -17,20 +17,31 @@ package dev.sigstore.rekor.client;
 
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.google.common.hash.Hashing;
 import com.google.common.io.Resources;
+import com.google.common.primitives.Bytes;
 import com.google.protobuf.InvalidProtocolBufferException;
 import dev.sigstore.json.GsonSupplier;
 import dev.sigstore.json.ProtoJson;
 import dev.sigstore.proto.ProtoMutators;
 import dev.sigstore.proto.rekor.v1.TransparencyLogEntry;
+import dev.sigstore.trustroot.ImmutableLogId;
 import dev.sigstore.trustroot.ImmutablePublicKey;
 import dev.sigstore.trustroot.ImmutableTransparencyLog;
 import dev.sigstore.trustroot.ImmutableValidFor;
 import dev.sigstore.trustroot.SigstoreTrustedRoot;
 import dev.sigstore.trustroot.TransparencyLog;
 import java.io.IOException;
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.security.KeyPair;
+import java.security.KeyPairGenerator;
+import java.security.Signature;
 import java.security.SignatureException;
+import java.security.spec.ECGenParameterSpec;
+import java.time.Instant;
+import java.util.Arrays;
+import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 import org.bouncycastle.util.encoders.Hex;
@@ -424,6 +435,172 @@ public class RekorVerifierTest {
         Assertions.assertThrows(
             RekorVerificationException.class, () -> verifier.verifyEntry(rekorEntry));
     Assertions.assertEquals("Checkpoint root hash is not valid base64", thrown.getMessage());
+  }
+
+  @Test
+  public void verifyEntry_v1_ecdsaP384() throws Exception {
+    var fixture =
+        createSyntheticTlogFixture(
+            "secp384r1", "PKIX_ECDSA_P384_SHA_384", true, "SHA384withECDSA", "SHA384withECDSA");
+    var verifier = RekorVerifier.newRekorVerifier(List.of(fixture.tlog));
+    verifier.verifyEntry(fixture.entry);
+  }
+
+  @Test
+  public void verifyEntry_v1_ecdsaP384_setSignedWithSha256Fails() throws Exception {
+    var fixture =
+        createSyntheticTlogFixture(
+            "secp384r1", "PKIX_ECDSA_P384_SHA_384", true, "SHA256withECDSA", "SHA384withECDSA");
+    var verifier = RekorVerifier.newRekorVerifier(List.of(fixture.tlog));
+    var thrown =
+        Assertions.assertThrows(
+            RekorVerificationException.class, () -> verifier.verifyEntry(fixture.entry));
+    Assertions.assertEquals("Entry SET was not valid", thrown.getMessage());
+  }
+
+  @Test
+  public void verifyEntry_v1_ecdsaP384_checkpointSignedWithSha256Fails() throws Exception {
+    var fixture =
+        createSyntheticTlogFixture(
+            "secp384r1", "PKIX_ECDSA_P384_SHA_384", true, "SHA384withECDSA", "SHA256withECDSA");
+    var verifier = RekorVerifier.newRekorVerifier(List.of(fixture.tlog));
+    var thrown =
+        Assertions.assertThrows(
+            RekorVerificationException.class, () -> verifier.verifyEntry(fixture.entry));
+    Assertions.assertEquals("Checkpoint signature was invalid", thrown.getMessage());
+  }
+
+  @Test
+  public void verifyEntry_v2_ecdsaP384() throws Exception {
+    var fixture =
+        createSyntheticTlogFixture(
+            "secp384r1", "PKIX_ECDSA_P384_SHA_384", false, null, "SHA384withECDSA");
+    var verifier = RekorVerifier.newRekorVerifier(List.of(fixture.tlog));
+    verifier.verifyEntry(fixture.entry);
+  }
+
+  @Test
+  public void verifyEntry_v2_ecdsaP384_checkpointSignedWithSha256Fails() throws Exception {
+    var fixture =
+        createSyntheticTlogFixture(
+            "secp384r1", "PKIX_ECDSA_P384_SHA_384", false, null, "SHA256withECDSA");
+    var verifier = RekorVerifier.newRekorVerifier(List.of(fixture.tlog));
+    var thrown =
+        Assertions.assertThrows(
+            RekorVerificationException.class, () -> verifier.verifyEntry(fixture.entry));
+    Assertions.assertEquals("Checkpoint signature was invalid", thrown.getMessage());
+  }
+
+  @Test
+  public void verifyEntry_v2_ecdsaP521() throws Exception {
+    var fixture =
+        createSyntheticTlogFixture(
+            "secp521r1", "PKIX_ECDSA_P521_SHA_512", false, null, "SHA512withECDSA");
+    var verifier = RekorVerifier.newRekorVerifier(List.of(fixture.tlog));
+    verifier.verifyEntry(fixture.entry);
+  }
+
+  private static final class SyntheticTlogFixture {
+    final TransparencyLog tlog;
+    final RekorEntry entry;
+
+    SyntheticTlogFixture(TransparencyLog tlog, RekorEntry entry) {
+      this.tlog = tlog;
+      this.entry = entry;
+    }
+  }
+
+  private static SyntheticTlogFixture createSyntheticTlogFixture(
+      String curveName,
+      String keyDetails,
+      boolean includeSet,
+      String setSigAlgorithm,
+      String checkpointSigAlgorithm)
+      throws Exception {
+    var kpg = KeyPairGenerator.getInstance("EC");
+    kpg.initialize(new ECGenParameterSpec(curveName));
+    KeyPair kp = kpg.generateKeyPair();
+
+    byte[] spkiBytes = kp.getPublic().getEncoded();
+    byte[] logIdBytes = Hashing.sha256().hashBytes(spkiBytes).asBytes();
+    byte[] keyHint = Arrays.copyOfRange(logIdBytes, 0, 4);
+    String host = "rekor-" + curveName + ".example.com";
+    long integratedTime = 1_750_000_000L;
+
+    TransparencyLog tlog =
+        ImmutableTransparencyLog.builder()
+            .baseUrl(URI.create("https://" + host))
+            .hashAlgorithm("SHA2_256")
+            .logId(ImmutableLogId.builder().keyId(logIdBytes).build())
+            .publicKey(
+                ImmutablePublicKey.builder()
+                    .rawBytes(spkiBytes)
+                    .keyDetails(keyDetails)
+                    .validFor(
+                        ImmutableValidFor.builder()
+                            .start(Instant.ofEpochSecond(integratedTime - 3600))
+                            .build())
+                    .build())
+            .build();
+
+    byte[] bodyBytes =
+        (includeSet
+                ? "{\"apiVersion\":\"0.0.1\",\"kind\":\"hashedrekord\",\"spec\":{}}"
+                : "{\"apiVersion\":\"0.0.2\",\"kind\":\"hashedrekord\",\"spec\":{}}")
+            .getBytes(StandardCharsets.UTF_8);
+    String bodyB64 = Base64.getEncoder().encodeToString(bodyBytes);
+    byte[] rootHash =
+        Hashing.sha256().newHasher().putByte((byte) 0x00).putBytes(bodyBytes).hash().asBytes();
+
+    String header = host + "\n1\n" + Base64.getEncoder().encodeToString(rootHash) + "\n";
+    byte[] checkpointSig =
+        sign(kp, checkpointSigAlgorithm, header.getBytes(StandardCharsets.UTF_8));
+    String checkpoint =
+        header
+            + "\n\u2014 "
+            + host
+            + " "
+            + Base64.getEncoder().encodeToString(Bytes.concat(keyHint, checkpointSig))
+            + "\n";
+
+    var inclusionProof =
+        ImmutableInclusionProof.builder()
+            .logIndex(0L)
+            .treeSize(1L)
+            .rootHash(Hex.toHexString(rootHash))
+            .checkpoint(checkpoint)
+            .build();
+
+    var baseEntry =
+        ImmutableRekorEntry.builder()
+            .body(bodyB64)
+            .integratedTime(includeSet ? integratedTime : 0L)
+            .logID(Hex.toHexString(logIdBytes))
+            .logIndex(0L)
+            .verification(ImmutableVerification.builder().inclusionProof(inclusionProof).build())
+            .build();
+
+    RekorEntry entry = baseEntry;
+    if (includeSet) {
+      byte[] setSig = sign(kp, setSigAlgorithm, baseEntry.getSignableContent());
+      entry =
+          ImmutableRekorEntry.builder()
+              .from(baseEntry)
+              .verification(
+                  ImmutableVerification.builder()
+                      .inclusionProof(inclusionProof)
+                      .signedEntryTimestamp(Base64.getEncoder().encodeToString(setSig))
+                      .build())
+              .build();
+    }
+    return new SyntheticTlogFixture(tlog, entry);
+  }
+
+  private static byte[] sign(KeyPair kp, String algorithm, byte[] data) throws Exception {
+    Signature sig = Signature.getInstance(algorithm);
+    sig.initSign(kp.getPrivate());
+    sig.update(data);
+    return sig.sign();
   }
 
   private RekorEntry getV2RekorEntry(String json)
