@@ -15,7 +15,14 @@
  */
 package dev.sigstore.encryption;
 
+import java.security.KeyPairGenerator;
+import java.security.interfaces.ECPublicKey;
+import java.security.spec.ECGenParameterSpec;
 import java.security.spec.InvalidKeySpecException;
+import org.bouncycastle.asn1.ASN1EncodableVector;
+import org.bouncycastle.asn1.BERSequence;
+import org.bouncycastle.asn1.DERBitString;
+import org.bouncycastle.asn1.x509.SubjectPublicKeyInfo;
 import org.bouncycastle.util.encoders.Base64;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
@@ -80,6 +87,72 @@ class KeysTest {
     var base64Key =
         "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEVqBnvab9XEVlTLW4iGKBIdrL6Sxf0x5vclZyXtR6hl79/o+RSgyr1ZQKLLCUC20imDWUgFMmfLu4UUiKNcI2uQ==";
     Assertions.assertNotNull(Keys.parseEcdsa(Base64.decode(base64Key)));
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"secp256r1", "secp384r1", "secp521r1"})
+  void parseEcdsa_curves(String curveName) throws Exception {
+    var kpg = KeyPairGenerator.getInstance("EC");
+    kpg.initialize(new ECGenParameterSpec(curveName));
+    var original = (ECPublicKey) kpg.generateKeyPair().getPublic();
+    var parsed = Keys.parseEcdsa(original.getEncoded());
+    Assertions.assertEquals("ECDSA", parsed.getAlgorithm());
+    Assertions.assertInstanceOf(ECPublicKey.class, parsed);
+    Assertions.assertEquals(
+        original.getParams().getOrder(), ((ECPublicKey) parsed).getParams().getOrder());
+  }
+
+  @Test
+  void parseEcdsa_namedCurves() throws Exception {
+    byte[] p256 = generateEcKeyEncoded("secp256r1");
+    byte[] p384 = generateEcKeyEncoded("secp384r1");
+    byte[] p521 = generateEcKeyEncoded("secp521r1");
+
+    Assertions.assertEquals("ECDSA", Keys.parseEcdsaP256(p256).getAlgorithm());
+    Assertions.assertEquals("ECDSA", Keys.parseEcdsaP384(p384).getAlgorithm());
+    Assertions.assertEquals("ECDSA", Keys.parseEcdsaP521(p521).getAlgorithm());
+
+    Assertions.assertThrows(InvalidKeySpecException.class, () -> Keys.parseEcdsaP256(p384));
+    Assertions.assertThrows(InvalidKeySpecException.class, () -> Keys.parseEcdsaP384(p256));
+    Assertions.assertThrows(InvalidKeySpecException.class, () -> Keys.parseEcdsaP521(p384));
+    Assertions.assertThrows(InvalidKeySpecException.class, () -> Keys.parseEcdsaP384(null));
+    Assertions.assertThrows(InvalidKeySpecException.class, () -> Keys.parseEcdsaP384(new byte[0]));
+  }
+
+  @Test
+  void parseEcdsaP384_nonDerBerRejected() throws Exception {
+    SubjectPublicKeyInfo spki = SubjectPublicKeyInfo.getInstance(generateEcKeyEncoded("secp384r1"));
+    ASN1EncodableVector v = new ASN1EncodableVector();
+    v.add(spki.getAlgorithm());
+    v.add(spki.getPublicKeyData());
+    byte[] berBytes = new BERSequence(v).getEncoded();
+
+    var ex =
+        Assertions.assertThrows(InvalidKeySpecException.class, () -> Keys.parseEcdsaP384(berBytes));
+    Assertions.assertEquals("ECDSA SubjectPublicKeyInfo must be DER encoded", ex.getMessage());
+  }
+
+  @Test
+  void parseEcdsaP384_hybridPointRejected() throws Exception {
+    SubjectPublicKeyInfo spki = SubjectPublicKeyInfo.getInstance(generateEcKeyEncoded("secp384r1"));
+    byte[] pointOctets = spki.getPublicKeyData().getOctets().clone();
+    Assertions.assertEquals(0x04, pointOctets[0]);
+    // Convert uncompressed (0x04 || X || Y) to RFC 5480-forbidden hybrid form (0x06/0x07 || X || Y)
+    pointOctets[0] = (byte) (0x06 | (pointOctets[pointOctets.length - 1] & 1));
+    SubjectPublicKeyInfo hybridSpki =
+        new SubjectPublicKeyInfo(spki.getAlgorithm(), new DERBitString(pointOctets));
+    byte[] hybridBytes = hybridSpki.getEncoded();
+
+    var ex =
+        Assertions.assertThrows(
+            InvalidKeySpecException.class, () -> Keys.parseEcdsaP384(hybridBytes));
+    Assertions.assertEquals("Unsupported ECDSA public key point encoding", ex.getMessage());
+  }
+
+  private static byte[] generateEcKeyEncoded(String curveName) throws Exception {
+    var kpg = KeyPairGenerator.getInstance("EC");
+    kpg.initialize(new ECGenParameterSpec(curveName));
+    return kpg.generateKeyPair().getPublic().getEncoded();
   }
 
   @Test

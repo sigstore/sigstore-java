@@ -34,7 +34,13 @@ public class KeysParsingFuzzer {
       Parser parser =
           data.pickValue(
               new Parser[] {
-                Keys::parseRsaPkcs1, Keys::parseRsa, Keys::parseEcdsa, Keys::parseEd25519,
+                Keys::parseRsaPkcs1,
+                Keys::parseRsa,
+                Keys::parseEcdsa,
+                Keys::parseEcdsaP256,
+                Keys::parseEcdsaP384,
+                Keys::parseEcdsaP521,
+                Keys::parseEd25519,
               });
       byte[] keyContents = data.consumeRemainingAsBytes();
 
