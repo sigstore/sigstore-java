@@ -22,6 +22,7 @@ import dev.sigstore.tuf.model.Root;
 import dev.sigstore.tuf.model.RootRole;
 import dev.sigstore.tuf.model.Timestamp;
 import java.io.IOException;
+import java.nio.charset.CharacterCodingException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.FileSystems;
 import java.nio.file.Files;
@@ -131,5 +132,23 @@ class FileSystemTufStoreTest {
     Files.writeString(repoBase.resolve("timestamp.json"), content, StandardCharsets.UTF_8);
     assertThrows(
         JsonParseException.class, () -> tufStore.readMeta(RootRole.TIMESTAMP, Timestamp.class));
+  }
+
+  @Test
+  void readMeta_malformedUtf8_throwsJsonParseException(@TempDir Path repoBase) throws Exception {
+    TestResources.setupRepoFiles(REPO, repoBase, "timestamp.json");
+    Path timestampFile = repoBase.resolve("timestamp.json");
+    byte[] bytes = Files.readAllBytes(timestampFile);
+    // Corrupt a byte inside the JSON string content so only strict UTF-8 decoding rejects it.
+    int keyidIndex = new String(bytes, StandardCharsets.UTF_8).indexOf("\"keyid\":\"");
+    assertTrue(keyidIndex >= 0);
+    bytes[keyidIndex + 9] = (byte) 0xFF;
+    Files.write(timestampFile, bytes);
+
+    FileSystemTufStore tufStore = FileSystemTufStore.newFileSystemStore(repoBase);
+    JsonParseException ex =
+        assertThrows(
+            JsonParseException.class, () -> tufStore.readMeta(RootRole.TIMESTAMP, Timestamp.class));
+    assertInstanceOf(CharacterCodingException.class, ex.getCause());
   }
 }

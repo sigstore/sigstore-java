@@ -25,6 +25,7 @@ import java.io.InputStream;
 import java.net.URLEncoder;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
+import java.nio.charset.CharacterCodingException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
@@ -106,13 +107,14 @@ public class FileSystemTufStore implements MetaStore, TargetStore {
   public <T extends SignedTufMeta<? extends TufMeta>> Optional<T> readMeta(
       String roleName, Class<T> tClass) throws IOException, JsonParseException {
     Path roleFile = repoBaseDir.resolve(roleName + ".json");
-    byte[] bytes;
+    String content;
     try {
-      bytes = Files.readAllBytes(roleFile);
+      content = Files.readString(roleFile, StandardCharsets.UTF_8);
     } catch (NoSuchFileException e) {
       return Optional.empty();
+    } catch (CharacterCodingException e) {
+      throw new JsonParseException(e);
     }
-    String content = new String(bytes, StandardCharsets.UTF_8);
     T meta = TUF_GSON.get().fromJson(content, tClass);
     if (meta == null) {
       throw new JsonParseException(
