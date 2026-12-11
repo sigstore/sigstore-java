@@ -117,30 +117,54 @@ public class Updater {
     updateTargets();
   }
 
+  @FunctionalInterface
+  private interface LocalMetaSupplier<T extends SignedTufMeta<? extends TufMeta>> {
+    Optional<T> get() throws IOException, JsonParseException;
+  }
+
+  /**
+   * Loads cached non-root metadata, returning {@link Optional#empty()} if absent or unparseable so
+   * the caller ignores the corrupted cache and fetches fresh metadata from remote.
+   */
+  private <T extends SignedTufMeta<? extends TufMeta>> Optional<T> readLocalMeta(
+      String expectedRole, LocalMetaSupplier<T> reader) throws IOException {
+    try {
+      return reader.get();
+    } catch (JsonParseException e) {
+      log.log(
+          Level.FINE,
+          () ->
+              String.format(
+                  Locale.ROOT,
+                  "TUF: Cached %s failed to parse, ignoring local copy: %s",
+                  expectedRole,
+                  e.getMessage()));
+      return Optional.empty();
+    }
+  }
+
   /**
    * Verifies cached metadata against the current trusted root. Returns {@link Optional#empty()} if
    * absent or if signature verification fails so the caller ignores the untrusted cache and fetches
    * fresh metadata from remote.
    */
   private <T extends SignedTufMeta<? extends TufMeta>> Optional<T> verifyLocalMeta(
-      Optional<T> localMeta) throws IOException, JsonParseException {
+      String expectedRole, Optional<T> localMeta) throws IOException, JsonParseException {
     if (localMeta.isEmpty()) {
       return Optional.empty();
     }
-    T meta = localMeta.get();
     Root trustedRoot = trustedMetaStore.getRoot();
     try {
-      verifyDelegate(trustedRoot, meta);
+      verifyDelegate(trustedRoot, expectedRole, localMeta.get());
       return localMeta;
     } catch (SignatureVerificationException | DuplicateKeyIdsException e) {
-      String roleType = meta.getSignedMeta().getType();
       log.log(
-          Level.WARNING,
+          Level.FINE,
           () ->
               String.format(
                   Locale.ROOT,
                   "TUF: Cached %s failed verification, ignoring local copy: %s",
-                  roleType,
+                  expectedRole,
                   e.getMessage()));
       return Optional.empty();
     }
@@ -193,13 +217,13 @@ public class Updater {
       trustedMetaStore.setRoot(trustedRoot);
     }
     // verify root that we're bootstrapping this update with is good to go
-    verifyDelegate(trustedRoot, trustedRoot);
+    verifyDelegate(trustedRoot, RootRole.ROOT, trustedRoot);
 
     int baseVersion = trustedRoot.getSignedMeta().getVersion();
     int nextVersion = baseVersion + 1;
     // keep these for verifying the last step. 5.3.11
-    var preUpdateSnapshotRole = trustedRoot.getSignedMeta().getRoles().get("snapshot");
-    var preUpdateTimestampRole = trustedRoot.getSignedMeta().getRoles().get("timestamp");
+    var preUpdateSnapshotRole = trustedRoot.getSignedMeta().getRoles().get(RootRole.SNAPSHOT);
+    var preUpdateTimestampRole = trustedRoot.getSignedMeta().getRoles().get(RootRole.TIMESTAMP);
 
     while (nextVersion < baseVersion + MAX_UPDATES) {
       // 5.3.3) download $version+1.root.json from mirror url (eventually obtained from remote.json
@@ -217,8 +241,8 @@ public class Updater {
       //   b) and a threshold of keys in the new root.json.
       //    Fail if either a or b aren't true.
 
-      verifyDelegate(trustedRoot, newRoot);
-      verifyDelegate(newRoot, newRoot);
+      verifyDelegate(trustedRoot, RootRole.ROOT, newRoot);
+      verifyDelegate(newRoot, RootRole.ROOT, newRoot);
 
       // 5.3.5) We've taken the liberty to modify 5.3.5 to just validate that the new root meta
       // matches the version we pulled based off of the pattern {version}.root.json. We know due to
@@ -260,12 +284,29 @@ public class Updater {
     return !newRole.getKeyids().stream().allMatch(key -> oldRole.getKeyids().contains(key));
   }
 
-  void verifyDelegate(Root trustedRoot, SignedTufMeta<? extends TufMeta> delegate)
+  @VisibleForTesting
+  void verifyDelegate(
+      Root trustedRoot, String expectedRole, SignedTufMeta<? extends TufMeta> delegate)
       throws SignatureVerificationException, IOException, JsonParseException {
+    String actualType = delegate.getSignedMeta().getType();
+    if (!expectedRole.equals(actualType)) {
+      throw new TufException(
+          String.format(
+              Locale.ROOT,
+              "Metadata type mismatch: expected '%s', got '%s'",
+              expectedRole,
+              actualType));
+    }
+    RootRole role = trustedRoot.getSignedMeta().getRoles().get(expectedRole);
+    if (role == null) {
+      throw new TufException(
+          String.format(
+              Locale.ROOT, "Role '%s' is missing from trusted root metadata", expectedRole));
+    }
     verifyDelegate(
         delegate.getSignatures(),
         trustedRoot.getSignedMeta().getKeys(),
-        trustedRoot.getSignedMeta().getRoles().get(delegate.getSignedMeta().getType()),
+        role,
         delegate.getCanonicalSignedBytes());
   }
 
@@ -366,13 +407,15 @@ public class Updater {
             .getMetaResource();
 
     // 2) verify against threshold of keys as specified in trusted root.json
-    verifyDelegate(trustedMetaStore.getRoot(), timestamp);
+    verifyDelegate(trustedMetaStore.getRoot(), RootRole.TIMESTAMP, timestamp);
 
     // 3) If the new timestamp file has a lesser version than our current trusted timestamp file
     // report a rollback attack. If it is equal, discard the new timestamp and keep using the
     // trusted local timestamp, verifying it has not expired to prevent freeze attacks. If it is
     // higher then continue update.
-    Optional<Timestamp> localTimestampMaybe = verifyLocalMeta(trustedMetaStore.findTimestamp());
+    Optional<Timestamp> localTimestampMaybe =
+        verifyLocalMeta(
+            RootRole.TIMESTAMP, readLocalMeta(RootRole.TIMESTAMP, trustedMetaStore::findTimestamp));
     if (localTimestampMaybe.isPresent()) {
       Timestamp localTimestamp = localTimestampMaybe.get();
       if (localTimestamp.getSignedMeta().getVersion() > timestamp.getSignedMeta().getVersion()) {
@@ -408,7 +451,9 @@ public class Updater {
     // 1) download the snapshot.json bytes up to timestamp's snapshot length.
     int timestampSnapshotVersion =
         trustedMetaStore.getTimestamp().getSignedMeta().getSnapshotMeta().getVersion();
-    Optional<Snapshot> trustedSnapshotMaybe = verifyLocalMeta(trustedMetaStore.findSnapshot());
+    Optional<Snapshot> trustedSnapshotMaybe =
+        verifyLocalMeta(
+            RootRole.SNAPSHOT, readLocalMeta(RootRole.SNAPSHOT, trustedMetaStore::findSnapshot));
     if (trustedSnapshotMaybe.isPresent()
         && trustedSnapshotMaybe.get().getSignedMeta().getVersion() == timestampSnapshotVersion) {
       throwIfExpired(trustedSnapshotMaybe.get().getSignedMeta().getExpiresAsDate());
@@ -434,7 +479,7 @@ public class Updater {
           trustedMetaStore.getTimestamp().getSignedMeta().getSnapshotMeta().getHashes().get());
     }
     // 3) Check against threshold of root signing keys, else fail
-    verifyDelegate(trustedMetaStore.getRoot(), snapshot.getMetaResource());
+    verifyDelegate(trustedMetaStore.getRoot(), RootRole.SNAPSHOT, snapshot.getMetaResource());
     // 4) Check snapshot.version matches timestamp.snapshot.version, else fail.
     int snapshotVersion = snapshot.getMetaResource().getSignedMeta().getVersion();
     if (snapshotVersion != timestampSnapshotVersion) {
@@ -509,10 +554,10 @@ public class Updater {
     if (targetMeta == null) {
       throw new SnapshotTargetMissingException("targets.json");
     }
-    Optional<Targets> localTargets = trustedMetaStore.findTargets();
+    Optional<Targets> localTargets = readLocalMeta(RootRole.TARGETS, trustedMetaStore::findTargets);
     if (localTargets.isPresent()
         && localTargets.get().getSignedMeta().getVersion() == targetMeta.getVersion()
-        && verifyLocalMeta(localTargets).isPresent()) {
+        && verifyLocalMeta(RootRole.TARGETS, localTargets).isPresent()) {
       throwIfExpired(localTargets.get().getSignedMeta().getExpiresAsDate());
       return;
     }
@@ -536,7 +581,7 @@ public class Updater {
           targetMeta.getHashes().get());
     }
     // 3) check against threshold of keys as specified by trusted root.json
-    verifyDelegate(trustedMetaStore.getRoot(), targetsResult.getMetaResource());
+    verifyDelegate(trustedMetaStore.getRoot(), RootRole.TARGETS, targetsResult.getMetaResource());
     // 4) check targets.version == snapshot.targets.version, else fail.
     int targetsVersion = targetsResult.getMetaResource().getSignedMeta().getVersion();
     int snapshotTargetsVersion = targetMeta.getVersion();

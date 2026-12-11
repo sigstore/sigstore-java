@@ -17,12 +17,21 @@ package dev.sigstore.tuf;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import dev.sigstore.common.json.JsonParseException;
 import dev.sigstore.tuf.model.Root;
 import dev.sigstore.tuf.model.RootRole;
+import dev.sigstore.tuf.model.Timestamp;
 import java.io.IOException;
+import java.nio.charset.CharacterCodingException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.FileSystems;
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 class FileSystemTufStoreTest {
 
@@ -61,5 +70,85 @@ class FileSystemTufStoreTest {
     tufStore.clearMeta(RootRole.TIMESTAMP);
     assertTrue(repoBase.resolve("snapshot.json").toFile().exists());
     assertFalse(repoBase.resolve("timestamp.json").toFile().exists());
+  }
+
+  @Test
+  void writeMeta_overwritesAndCleansUpTempFileOnFailure(@TempDir Path repoBase) throws Exception {
+    FileSystemTufStore tufStore = FileSystemTufStore.newFileSystemStore(repoBase);
+    Root v1 = TestResources.loadRoot(TestResources.UPDATER_SYNTHETIC_TRUSTED_ROOT);
+    Root v2 =
+        TestResources.loadRoot(
+            TestResources.TUF_TEST_DATA_DIRECTORY.resolve(REPO).resolve("2.root.json"));
+
+    tufStore.writeMeta(RootRole.ROOT, v1);
+    tufStore.writeMeta(RootRole.ROOT, v2);
+    assertEquals(
+        2, tufStore.readMeta(RootRole.ROOT, Root.class).orElseThrow().getSignedMeta().getVersion());
+    assertNoTempFiles(repoBase);
+
+    if (FileSystems.getDefault().supportedFileAttributeViews().contains("posix")) {
+      Path baseline = repoBase.resolve("baseline");
+      Files.write(baseline, new byte[0]);
+      assertEquals(
+          Files.getPosixFilePermissions(baseline),
+          Files.getPosixFilePermissions(repoBase.resolve("root.json")));
+    }
+
+    // A non-empty directory at the destination causes Files.move to fail; temp file must be
+    // removed.
+    Path blockedTarget = repoBase.resolve("blocked.json");
+    Files.createDirectory(blockedTarget);
+    Files.writeString(blockedTarget.resolve("child"), "x", StandardCharsets.UTF_8);
+    assertThrows(IOException.class, () -> tufStore.writeMeta("blocked", v2));
+    assertNoTempFiles(repoBase);
+  }
+
+  @Test
+  void writeTarget_overwritesWithoutLeavingTempFiles(@TempDir Path repoBase) throws Exception {
+    FileSystemTufStore tufStore = FileSystemTufStore.newFileSystemStore(repoBase);
+    byte[] first = "first".getBytes(StandardCharsets.UTF_8);
+    byte[] second = "second".getBytes(StandardCharsets.UTF_8);
+
+    tufStore.writeTarget("subdir/test.txt", first);
+    assertArrayEquals(first, tufStore.readTarget("subdir/test.txt"));
+    tufStore.writeTarget("subdir/test.txt", second);
+    assertArrayEquals(second, tufStore.readTarget("subdir/test.txt"));
+    assertNoTempFiles(tufStore.getTargetsDir());
+  }
+
+  private static void assertNoTempFiles(Path dir) throws IOException {
+    try (var entries = Files.list(dir)) {
+      List<Path> tempFiles =
+          entries.filter(p -> p.getFileName().toString().startsWith(".tuf-")).toList();
+      assertTrue(tempFiles.isEmpty(), "Unexpected leftover temp files: " + tempFiles);
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"", "null", "{\"signed\":{\"_type\":\"tim"})
+  void readMeta_corruptOrEmpty_throwsJsonParseException(String content, @TempDir Path repoBase)
+      throws Exception {
+    FileSystemTufStore tufStore = FileSystemTufStore.newFileSystemStore(repoBase);
+    Files.writeString(repoBase.resolve("timestamp.json"), content, StandardCharsets.UTF_8);
+    assertThrows(
+        JsonParseException.class, () -> tufStore.readMeta(RootRole.TIMESTAMP, Timestamp.class));
+  }
+
+  @Test
+  void readMeta_malformedUtf8_throwsJsonParseException(@TempDir Path repoBase) throws Exception {
+    TestResources.setupRepoFiles(REPO, repoBase, "timestamp.json");
+    Path timestampFile = repoBase.resolve("timestamp.json");
+    byte[] bytes = Files.readAllBytes(timestampFile);
+    // Corrupt a byte inside the JSON string content so only strict UTF-8 decoding rejects it.
+    int keyidIndex = new String(bytes, StandardCharsets.UTF_8).indexOf("\"keyid\":\"");
+    assertTrue(keyidIndex >= 0);
+    bytes[keyidIndex + 9] = (byte) 0xFF;
+    Files.write(timestampFile, bytes);
+
+    FileSystemTufStore tufStore = FileSystemTufStore.newFileSystemStore(repoBase);
+    JsonParseException ex =
+        assertThrows(
+            JsonParseException.class, () -> tufStore.readMeta(RootRole.TIMESTAMP, Timestamp.class));
+    assertInstanceOf(CharacterCodingException.class, ex.getCause());
   }
 }
