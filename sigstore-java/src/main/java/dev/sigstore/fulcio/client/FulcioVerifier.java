@@ -174,12 +174,45 @@ public class FulcioVerifier {
   /**
    * Verify a signing certificate against the Sigstore X.509 leaf profile, intermediate
    * ExtendedKeyUsage constraints, and trust anchors, applying the given certificate-transparency
-   * policy (see {@link #verifySct(CertPath, CTLogOptions)}).
+   * policy (see {@link #verifySct(CertPath, CTLogOptions)}). The certificate chain is validated
+   * with the signing certificate's own notBefore as the current time, which is only meaningful for
+   * a certificate that was just issued. Callers verifying a signature should use {@link
+   * #verifySigningCertificate(CertPath, CTLogOptions, List)} with the verified signature time.
    */
   public void verifySigningCertificate(CertPath signingCertificate, CTLogOptions ctLogOptions)
       throws FulcioVerificationException, IOException {
+    verifySigningCertificate(
+        signingCertificate,
+        ctLogOptions,
+        List.of(Certificates.getLeaf(signingCertificate).getNotBefore().toInstant()));
+  }
+
+  /**
+   * Verify a signing certificate as {@link #verifySigningCertificate(CertPath, CTLogOptions)} does,
+   * but validate the certificate chain at the times the signature is known to have been made,
+   * rather than at a time the signing certificate asserts about itself. A certificate authority is
+   * only trusted while the trusted root says it is, so a certificate issued by an authority that
+   * has since been retired is not accepted for a signature made after that retirement. Path
+   * validation runs once per verified time and all of them must pass.
+   *
+   * @param signingCertificate containing a certificate chain, this chain should not contain any
+   *     trusted root or trusted intermediates
+   * @param signingTimes verified times at which the signature was made, from a transparency log
+   *     entry or an RFC3161 timestamp, must not be empty
+   * @throws FulcioVerificationException if verification fails for any reason
+   */
+  public void verifySigningCertificate(
+      CertPath signingCertificate, CTLogOptions ctLogOptions, List<Instant> signingTimes)
+      throws FulcioVerificationException, IOException {
+    if (signingTimes.isEmpty()) {
+      throw new FulcioVerificationException(
+          "No verified signature time was provided to validate the signing certificate");
+    }
     verifyLeafCertificate(Certificates.getLeaf(signingCertificate));
-    CertPath fullCertPath = validateCertPath(signingCertificate);
+    CertPath fullCertPath = validateCertPath(signingCertificate, signingTimes.get(0));
+    for (var signingTime : signingTimes.subList(1, signingTimes.size())) {
+      validateCertPath(signingCertificate, signingTime);
+    }
     verifyIntermediateCertificates(fullCertPath);
     verifySct(fullCertPath, ctLogOptions);
   }
@@ -310,8 +343,12 @@ public class FulcioVerifier {
    * certificate path combining the provided un-trusted certs and a known set of trusted and
    * intermediate certs. If a full certificate is provided with a self signed root, this should
    * attempt to match the root/intermediate with a trusted chain.
+   *
+   * @param signingTime the time to validate against, used both to select the certificate
+   *     authorities the trusted root considers valid and as the current time for path validation
    */
-  CertPath validateCertPath(CertPath signingCertificate) throws FulcioVerificationException {
+  CertPath validateCertPath(CertPath signingCertificate, Instant signingTime)
+      throws FulcioVerificationException {
     CertPathValidator cpv;
     try {
       cpv = CertPathValidator.getInstance("PKIX");
@@ -323,8 +360,7 @@ public class FulcioVerifier {
           e);
     }
 
-    var leaf = Certificates.getLeaf(signingCertificate);
-    var validCAs = CertificateAuthority.find(cas, leaf.getNotBefore().toInstant());
+    var validCAs = CertificateAuthority.find(cas, signingTime);
 
     if (validCAs.size() == 0) {
       throw new FulcioVerificationException(
@@ -345,11 +381,7 @@ public class FulcioVerifier {
       }
       pkixParams.setRevocationEnabled(false);
 
-      // these certs are only valid for 15 minutes, so find a time in the validity period
-      @SuppressWarnings("JavaUtilDate")
-      Date dateInValidityPeriod =
-          new Date(Certificates.getLeaf(signingCertificate).getNotBefore().getTime());
-      pkixParams.setDate(dateInValidityPeriod);
+      pkixParams.setDate(Date.from(signingTime));
 
       CertPath fullCertPath;
       try {
