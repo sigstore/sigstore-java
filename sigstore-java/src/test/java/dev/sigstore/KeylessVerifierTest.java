@@ -25,6 +25,7 @@ import dev.sigstore.VerificationOptions.CertificateMatcher;
 import dev.sigstore.VerificationOptions.TLogOptions;
 import dev.sigstore.bundle.Bundle;
 import dev.sigstore.bundle.ImmutableBundle;
+import dev.sigstore.encryption.certificates.Certificates;
 import dev.sigstore.encryption.signers.Signers;
 import dev.sigstore.rekor.client.RekorTypeException;
 import dev.sigstore.rekor.client.RekorVerificationException;
@@ -35,6 +36,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.cert.X509Certificate;
+import java.time.format.DateTimeFormatter;
 import java.util.List;
 import java.util.stream.Stream;
 import org.hamcrest.CoreMatchers;
@@ -884,6 +886,49 @@ public class KeylessVerifierTest {
         ex.getMessage(),
         CoreMatchers.startsWith(
             "Provided artifact digest does not match digest used for verification"));
+  }
+
+  @Test
+  public void testVerify_certificateAuthorityRetiredBeforeSigningTime_rekorV1(@TempDir Path tempDir)
+      throws Exception {
+    var bundleFile =
+        Resources.toString(
+            Resources.getResource("dev/sigstore/samples/bundles/bundle.sigstore"),
+            StandardCharsets.UTF_8);
+    var artifact = Resources.getResource("dev/sigstore/samples/bundles/artifact.txt").getPath();
+    var bundle = Bundle.from(new StringReader(bundleFile));
+
+    // The signing certificate was issued one second before the entry was logged, so retiring the
+    // issuing certificate authority at issuance time leaves the certificate's own notBefore inside
+    // the authority's validity window while the time the signature was made falls outside it.
+    var notBefore = Certificates.getLeaf(bundle.getCertPath()).getNotBefore().toInstant();
+    var trustedRoot =
+        JsonParser.parseString(
+                Resources.toString(
+                    Resources.getResource("dev/sigstore/trustroot/trusted_root.json"),
+                    StandardCharsets.UTF_8))
+            .getAsJsonObject();
+    for (var ca : trustedRoot.getAsJsonArray("certificateAuthorities")) {
+      var validFor = ca.getAsJsonObject().getAsJsonObject("validFor");
+      if (!validFor.has("end")) {
+        validFor.addProperty("end", DateTimeFormatter.ISO_INSTANT.format(notBefore));
+      }
+    }
+    var trustedRootPath = tempDir.resolve("retired-ca-trusted-root.json");
+    Files.writeString(trustedRootPath, trustedRoot.toString());
+    var verifier =
+        KeylessVerifier.builder()
+            .trustedRootProvider(TrustedRootProvider.from(trustedRootPath))
+            .build();
+
+    var ex =
+        Assertions.assertThrows(
+            KeylessVerificationException.class,
+            () -> verifier.verify(Path.of(artifact), bundle, VerificationOptions.empty()));
+    MatcherAssert.assertThat(
+        ex.getMessage(),
+        CoreMatchers.startsWith(
+            "Fulcio certificate was not valid: No valid Certificate Authorities found"));
   }
 
   // A real SLSA build-provenance attestation from a GitHub *private* repository: no

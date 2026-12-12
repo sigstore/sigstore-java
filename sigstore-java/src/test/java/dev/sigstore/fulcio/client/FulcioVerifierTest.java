@@ -357,6 +357,71 @@ public class FulcioVerifierTest {
             "malformed non-critical EKU (CA certPath)", malformedEku, true, unparseableEku));
   }
 
+  @Test
+  public void verifySigningCertificate_certificateAuthorityValidAtSigningTime() throws Exception {
+    var ca = new TestCa();
+    var leaf = ca.leaf().build();
+    var fulcioVerifier = FulcioVerifier.newFulcioVerifier(List.of(ca.authority), List.of());
+
+    fulcioVerifier.verifySigningCertificate(
+        Certificates.toCertPath(leaf), disabledCTLog(), List.of(ca.now));
+  }
+
+  @Test
+  public void verifySigningCertificate_certificateAuthorityRetiredBeforeSigningTime()
+      throws Exception {
+    var ca = new TestCa();
+    var certPath = Certificates.toCertPath(ca.leaf().build());
+    // the trusted root stopped trusting this authority after the certificate was issued, so the
+    // certificate's own notBefore still falls inside the window but the signing time does not
+    var retired = ca.retiredAt(ca.now.minus(Duration.ofSeconds(30)));
+    var fulcioVerifier = FulcioVerifier.newFulcioVerifier(List.of(retired), List.of());
+
+    var fve =
+        Assertions.assertThrows(
+            FulcioVerificationException.class,
+            () ->
+                fulcioVerifier.verifySigningCertificate(
+                    certPath, disabledCTLog(), List.of(ca.now)));
+    Assertions.assertEquals(
+        "No valid Certificate Authorities found when validating certificate", fve.getMessage());
+  }
+
+  @Test
+  public void verifySigningCertificate_everySigningTimeIsValidated() throws Exception {
+    var ca = new TestCa();
+    var certPath = Certificates.toCertPath(ca.leaf().build());
+    var retired = ca.retiredAt(ca.now);
+    var fulcioVerifier = FulcioVerifier.newFulcioVerifier(List.of(retired), List.of());
+
+    // the first signing time is inside the authority's validity window, the second is not
+    var fve =
+        Assertions.assertThrows(
+            FulcioVerificationException.class,
+            () ->
+                fulcioVerifier.verifySigningCertificate(
+                    certPath,
+                    disabledCTLog(),
+                    List.of(ca.now, ca.now.plus(Duration.ofSeconds(1)))));
+    Assertions.assertEquals(
+        "No valid Certificate Authorities found when validating certificate", fve.getMessage());
+  }
+
+  @Test
+  public void verifySigningCertificate_noSigningTime() throws Exception {
+    var ca = new TestCa();
+    var certPath = Certificates.toCertPath(ca.leaf().build());
+    var fulcioVerifier = FulcioVerifier.newFulcioVerifier(List.of(ca.authority), List.of());
+
+    var fve =
+        Assertions.assertThrows(
+            FulcioVerificationException.class,
+            () -> fulcioVerifier.verifySigningCertificate(certPath, disabledCTLog(), List.of()));
+    Assertions.assertEquals(
+        "No verified signature time was provided to validate the signing certificate",
+        fve.getMessage());
+  }
+
   private static @NonNull ImmutableCTLogOptions enabledCTLog() {
     return CTLogOptions.builder().isEnabled(true).build();
   }
@@ -401,6 +466,15 @@ public class FulcioVerifierTest {
           .uri(URI.create("https://fulcio.test"))
           .validFor(ImmutableValidFor.builder().start(now.minus(Duration.ofHours(1))).build())
           .subject(ImmutableSubject.builder().organization("test").commonName("test").build())
+          .build();
+    }
+
+    /** The same authority, but one the trusted root stopped trusting at {@code end}. */
+    CertificateAuthority retiredAt(Instant end) {
+      return ImmutableCertificateAuthority.builder()
+          .from(authority)
+          .validFor(
+              ImmutableValidFor.builder().start(now.minus(Duration.ofHours(1))).end(end).build())
           .build();
     }
 

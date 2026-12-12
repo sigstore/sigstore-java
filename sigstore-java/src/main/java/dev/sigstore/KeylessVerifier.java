@@ -62,6 +62,7 @@ import java.security.cert.CertificateNotYetValidException;
 import java.security.cert.X509Certificate;
 import java.security.spec.InvalidKeySpecException;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.Date;
@@ -196,17 +197,6 @@ public class KeylessVerifier {
     var signingCert = bundle.getCertPath();
     var leafCert = Certificates.getLeaf(signingCert);
 
-    // a trusted CT log
-    try {
-      fulcioVerifier.verifySigningCertificate(signingCert, options.getCtLogOptions());
-    } catch (FulcioVerificationException | IOException ex) {
-      throw new KeylessVerificationException(
-          "Fulcio certificate was not valid: " + ex.getMessage(), ex);
-    }
-
-    // verify the certificate identity if options are present
-    checkCertificateMatchers(leafCert, options.getCertificateMatchers());
-
     var hashAlgorithm = findHashAlgorithm(bundle);
 
     // A transparency-log entry is required unless disabled (e.g. a private deployment that verifies
@@ -248,10 +238,30 @@ public class KeylessVerifier {
       entryTime = set != null ? rekorEntry.getIntegratedTimeInstant() : null;
     }
 
-    verifyTimestamps(leafCert, bundle.getTimestamps(), entryTime, signature);
+    // the signature must be placed in time before the signing certificate can be validated, so
+    // this has to happen before the certificate is checked against the trusted root
+    var signingTimes = verifyTimestamps(leafCert, bundle.getTimestamps(), entryTime, signature);
+
+    // the signing certificate must chain to a certificate authority the trusted root considers
+    // valid when the signature was made, and carry an SCT from a trusted CT log
+    try {
+      fulcioVerifier.verifySigningCertificate(signingCert, options.getCtLogOptions(), signingTimes);
+    } catch (FulcioVerificationException | IOException ex) {
+      throw new KeylessVerificationException(
+          "Fulcio certificate was not valid: " + ex.getMessage(), ex);
+    }
+
+    // verify the certificate identity if options are present
+    checkCertificateMatchers(leafCert, options.getCertificateMatchers());
   }
 
-  private void verifyTimestamps(
+  /**
+   * Verify the transparency log entry time and any RFC3161 timestamps against the signing
+   * certificate's validity period.
+   *
+   * @return every time at which the signature has been shown to exist
+   */
+  private List<Instant> verifyTimestamps(
       X509Certificate leafCert,
       List<Bundle.Timestamp> timestamps,
       Instant entryTime,
@@ -260,6 +270,7 @@ public class KeylessVerifier {
     if (timestamps.isEmpty() && entryTime == null) {
       throw new KeylessVerificationException("No valid timestamps found in bundle");
     }
+    var verifiedTimes = new ArrayList<Instant>();
     if (entryTime != null) {
       var entryDate = Date.from(entryTime);
       try {
@@ -269,6 +280,7 @@ public class KeylessVerifier {
       } catch (CertificateExpiredException e) {
         throw new KeylessVerificationException("Signing time was after certificate expiry", e);
       }
+      verifiedTimes.add(entryTime);
     }
     for (Bundle.Timestamp timestamp : timestamps) {
       byte[] tsBytes = timestamp.getRfc3161Timestamp();
@@ -280,6 +292,7 @@ public class KeylessVerifier {
         var tsResp = ImmutableTimestampResponse.builder().encoded(tsBytes).build();
         timestampVerifier.verify(tsResp, signature);
         leafCert.checkValidity(tsResp.getGenTime());
+        verifiedTimes.add(tsResp.getGenTime().toInstant());
       } catch (TimestampException
           | CertificateNotYetValidException
           | CertificateExpiredException
@@ -288,6 +301,7 @@ public class KeylessVerifier {
             "RFC3161 timestamp verification failed: " + e.getMessage(), e);
       }
     }
+    return verifiedTimes;
   }
 
   @VisibleForTesting
