@@ -15,9 +15,7 @@
  */
 package dev.sigstore.cli;
 
-import static com.google.common.io.Files.asByteSource;
-
-import com.google.common.hash.Hashing;
+import dev.sigstore.AlgorithmRegistry;
 import dev.sigstore.KeylessVerifier;
 import dev.sigstore.TrustedRootProvider;
 import dev.sigstore.VerificationOptions;
@@ -29,8 +27,9 @@ import dev.sigstore.tuf.RootProvider;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
+import java.util.Optional;
 import java.util.concurrent.Callable;
-import org.apache.commons.codec.binary.Hex;
+import org.bouncycastle.util.encoders.Hex;
 import picocli.CommandLine.ArgGroup;
 import picocli.CommandLine.Command;
 import picocli.CommandLine.Option;
@@ -42,12 +41,12 @@ import picocli.CommandLine.Parameters;
     description = "verify an artifact")
 public class Verify implements Callable<Integer> {
 
-  private static final String SHA256_PREFIX = "sha256:";
-
   @Parameters(
       arity = "1",
       paramLabel = "<artifact>",
-      description = "an artifact path or artifact hash (sha256:abc...) to verify")
+      description =
+          "an artifact path or artifact hash (sha256:abc..., sha384:abc..., sha512:abc...) to"
+              + " verify")
   String artifact;
 
   @Option(
@@ -115,14 +114,9 @@ public class Verify implements Callable<Integer> {
 
   @Override
   public Integer call() throws Exception {
-    byte[] digest;
-    if (artifact.startsWith(SHA256_PREFIX)) {
-      digest = Hex.decodeHex(artifact.substring(SHA256_PREFIX.length()));
-    } else {
-      if (workingDirectory != null) {
-        artifact = workingDirectory.resolve(artifact).toString();
-      }
-      digest = asByteSource(Path.of(artifact).toFile()).hash(Hashing.sha256()).asBytes();
+    Optional<byte[]> digest = parseDigest(artifact);
+    if (digest.isEmpty() && workingDirectory != null) {
+      artifact = workingDirectory.resolve(artifact).toString();
     }
 
     if (workingDirectory != null) {
@@ -179,11 +173,31 @@ public class Verify implements Callable<Integer> {
     } else {
       throw new IllegalStateException("Unable to initialize verifier");
     }
-    if (artifact.startsWith(SHA256_PREFIX)) {
-      verifier.verify(digest, bundle, verificationOptions);
+    if (digest.isPresent()) {
+      verifier.verify(digest.get(), bundle, verificationOptions);
     } else {
       verifier.verify(Path.of(artifact), bundle, verificationOptions);
     }
     return 0;
+  }
+
+  private static Optional<byte[]> parseDigest(String artifact) {
+    for (AlgorithmRegistry.HashAlgorithm algorithm : AlgorithmRegistry.HashAlgorithm.values()) {
+      String prefix = algorithm.toLowercaseString() + ":";
+      if (artifact.startsWith(prefix)) {
+        byte[] digest = Hex.decodeStrict(artifact.substring(prefix.length()));
+        if (digest.length != algorithm.getLength()) {
+          throw new IllegalArgumentException(
+              "Invalid "
+                  + algorithm.toLowercaseString()
+                  + " digest length: expected "
+                  + algorithm.getLength()
+                  + " bytes, got "
+                  + digest.length);
+        }
+        return Optional.of(digest);
+      }
+    }
+    return Optional.empty();
   }
 }
