@@ -30,7 +30,7 @@ import javax.annotation.Nullable;
 
 public class MetaFetcher {
 
-  private static final int MAX_META_BYTES = 99 * 1024; // 99 KB
+  static final int MAX_META_BYTES = 99 * 1024; // 99 KB
   private final Fetcher fetcher;
 
   private MetaFetcher(Fetcher fetcher) {

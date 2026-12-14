@@ -17,6 +17,8 @@ package dev.sigstore.tuf;
 
 import com.google.common.io.Resources;
 import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -44,6 +46,20 @@ public interface RootProvider {
   }
 
   static RootProvider fromFile(Path path) {
-    return () -> Files.readString(path);
+    return () -> {
+      byte[] bytes;
+      try (var in = Files.newInputStream(path)) {
+        bytes = in.readNBytes(MetaFetcher.MAX_META_BYTES + 1);
+      }
+      if (bytes.length > MetaFetcher.MAX_META_BYTES) {
+        throw new FileExceedsMaxLengthException(path.toString(), MetaFetcher.MAX_META_BYTES);
+      }
+      return StandardCharsets.UTF_8
+          .newDecoder()
+          .onMalformedInput(CodingErrorAction.REPORT)
+          .onUnmappableCharacter(CodingErrorAction.REPORT)
+          .decode(ByteBuffer.wrap(bytes))
+          .toString();
+    };
   }
 }
