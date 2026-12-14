@@ -317,6 +317,7 @@ public class Updater {
    * @param publicKeys a map of key IDs to public keys used for signing various roles
    * @param role the key ids and threshold values for role signing
    * @param verificationMaterial the contents to be verified for authenticity
+   * @throws TufException if the role threshold is less than 1
    * @throws SignatureVerificationException if there are not enough verified signatures
    * @throws IOException if an I/O error occurred while creating a verifier
    */
@@ -327,6 +328,11 @@ public class Updater {
       Role role,
       byte[] verificationMaterial)
       throws IOException {
+    if (role.getThreshold() < 1) {
+      throw new TufException(
+          String.format(
+              Locale.ROOT, "Role threshold must be at least 1, got %d", role.getThreshold()));
+    }
     // use set to not count the same key multiple times towards the threshold.
     var goodSigs = new HashSet<>(role.getKeyids().size() * 4 / 3);
     // role.getKeyIds() defines the keys allowed to sign for this role.

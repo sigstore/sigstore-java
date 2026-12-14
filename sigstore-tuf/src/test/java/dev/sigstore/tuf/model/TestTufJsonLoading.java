@@ -19,16 +19,20 @@ import static dev.sigstore.tuf.json.TufGsonSupplier.TUF_GSON;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 
+import com.google.common.base.Throwables;
 import com.google.common.io.Resources;
 import dev.sigstore.common.json.JsonParseException;
 import dev.sigstore.tuf.model.TargetMeta.TargetData;
 import java.io.Reader;
 import java.nio.charset.Charset;
+import java.nio.charset.StandardCharsets;
 import java.time.ZonedDateTime;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 public class TestTufJsonLoading {
 
@@ -200,5 +204,40 @@ public class TestTufJsonLoading {
     Assertions.assertEquals(
         "No hashes (sha256 or sha512) found for target data: TargetData{custom=Custom{sigstoreMeta=SigstoreMeta{status=Active, usage=CTFE}}, hashes=Hashes{}, length=177}",
         error.getCause().getCause().getMessage());
+  }
+
+  @ParameterizedTest
+  @ValueSource(ints = {0, -1, Integer.MIN_VALUE})
+  public void loadRootRole_invalidThreshold_rejected(int threshold) throws Exception {
+    String rootJson =
+        Resources.toString(
+            Resources.getResource("dev/sigstore/tuf/model/root.json"), StandardCharsets.UTF_8);
+    String invalid = rootJson.replaceFirst("\"threshold\":\\s*\\d+", "\"threshold\": " + threshold);
+    Assertions.assertNotEquals(rootJson, invalid);
+    var error =
+        Assertions.assertThrows(
+            JsonParseException.class, () -> TUF_GSON.get().fromJson(invalid, Root.class));
+    Throwable rootCause = Throwables.getRootCause(error);
+    Assertions.assertInstanceOf(IllegalStateException.class, rootCause);
+    Assertions.assertEquals(
+        "Role threshold must be at least 1, got " + threshold, rootCause.getMessage());
+  }
+
+  @ParameterizedTest
+  @ValueSource(ints = {0, -1, Integer.MIN_VALUE})
+  public void loadDelegationRole_invalidThreshold_rejected(int threshold) throws Exception {
+    String targetsJson =
+        Resources.toString(
+            Resources.getResource("dev/sigstore/tuf/model/targets.json"), StandardCharsets.UTF_8);
+    String invalid =
+        targetsJson.replaceFirst("\"threshold\":\\s*\\d+", "\"threshold\": " + threshold);
+    Assertions.assertNotEquals(targetsJson, invalid);
+    var error =
+        Assertions.assertThrows(
+            JsonParseException.class, () -> TUF_GSON.get().fromJson(invalid, Targets.class));
+    Throwable rootCause = Throwables.getRootCause(error);
+    Assertions.assertInstanceOf(IllegalStateException.class, rootCause);
+    Assertions.assertEquals(
+        "Role threshold must be at least 1, got " + threshold, rootCause.getMessage());
   }
 }
