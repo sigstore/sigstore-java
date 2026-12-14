@@ -1,1 +1,27 @@
+java.net.URI#resolve(java.lang.String) @ Use dev.sigstore.http.URIFormat#appendPath(java.net.URI, java.lang.String) instead
+java.net.URI#resolve(java.net.URI) @ Use dev.sigstore.http.URIFormat#appendPath(java.net.URI, java.lang.String) instead
+
+# Place rules for non-JDK classes below @ignoreMissingClasses so modules without them on the classpath don't fail.
+@ignoreMissingClasses
+com.google.gson.GsonBuilder @ Use dev.sigstore.json.GsonSupplier.GSON (sigstore-java) or dev.sigstore.tuf.json.TufGsonSupplier.TUF_GSON (sigstore-tuf) instead
 com.google.protobuf.util.JsonFormat#parser() @ Use dev.sigstore.json.ProtoJson#parser() instead
+dev.sigstore.http.HttpClients#newHttpTransport(dev.sigstore.http.HttpParams) @ Use dev.sigstore.http.HttpClients#newRequestFactory(...) instead
+
+# Keep @defaultMessage sections below individual rules; @defaultMessage applies to all subsequent lines without an inline '@'.
+@defaultMessage Use org.bouncycastle.util.encoders.Hex#decodeStrict instead to reject whitespace and non-strict hex encodings
+org.bouncycastle.util.encoders.Hex#decode(byte[])
+org.bouncycastle.util.encoders.Hex#decode(byte[],int,int)
+org.bouncycastle.util.encoders.Hex#decode(java.lang.String)
+org.bouncycastle.util.encoders.Hex#decode(java.lang.String,java.io.OutputStream)
+
+@defaultMessage Use JUnit Jupiter (org.junit.jupiter.**) instead of JUnit 3/4
+junit.**
+org.junit.*
+org.junit.experimental.**
+org.junit.internal.**
+org.junit.matchers.**
+org.junit.runner.**
+org.junit.runners.**
+org.junit.validator.**
+# Note: org.junit.rules.** is intentionally omitted because okhttp3.mockwebserver.MockWebServer
+# extends org.junit.rules.ExternalResource (and @Rule / @ClassRule are banned via org.junit.* above).

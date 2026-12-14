@@ -1,5 +1,3 @@
-import de.thetaphi.forbiddenapis.gradle.CheckForbiddenApisExtension
-
 plugins {
     `java-library`
     id("build-logic.testing")
@@ -16,10 +14,4 @@ dependencies {
 
 tasks.withType<Test>().configureEach {
     useJUnitPlatform()
-}
-
-plugins.withId("de.thetaphi.forbiddenapis") {
-    configure<CheckForbiddenApisExtension> {
-        signaturesFiles += files("$rootDir/config/forbiddenApis-junit4.txt")
-    }
 }
