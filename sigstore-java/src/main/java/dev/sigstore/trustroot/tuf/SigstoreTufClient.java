@@ -40,6 +40,7 @@ import java.security.NoSuchAlgorithmException;
 import java.security.spec.InvalidKeySpecException;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.function.Supplier;
 
 /**
  * Wrapper around {@link dev.sigstore.tuf.Updater} that provides access to sigstore specific
@@ -101,8 +102,8 @@ public class SigstoreTufClient {
 
   public static class Builder {
     Duration cacheValidity = Duration.ofDays(1);
-    Path tufCacheLocation =
-        Path.of(System.getProperty("user.home")).resolve(".sigstore-java").resolve("root");
+    private Path tufCacheLocation;
+    private Supplier<Path> defaultTufCacheLocation;
 
     private URI remoteMirror;
     private RootProvider trustedRoot;
@@ -113,6 +114,8 @@ public class SigstoreTufClient {
             "Using public good after configuring remoteMirror and trustedRoot");
       }
       tufMirror(URI.create("https://tuf-repo-cdn.sigstore.dev/"), publicGoodRootProvider());
+      defaultTufCacheLocation =
+          () -> Path.of(System.getProperty("user.home")).resolve(".sigstore-java").resolve("root");
       return this;
     }
 
@@ -122,39 +125,52 @@ public class SigstoreTufClient {
             "Using staging after configuring remoteMirror and trustedRoot");
       }
       tufMirror(URI.create("https://tuf-repo-cdn.sigstage.dev"), stagingRootProvider());
-      tufCacheLocation =
-          Path.of(System.getProperty("user.home"))
-              .resolve(".sigstore-java")
-              .resolve("staging")
-              .resolve("root");
+      defaultTufCacheLocation =
+          () ->
+              Path.of(System.getProperty("user.home"))
+                  .resolve(".sigstore-java")
+                  .resolve("staging")
+                  .resolve("root");
       return this;
     }
 
     public Builder tufMirror(URI mirror, RootProvider trustedRoot) {
-      this.remoteMirror = mirror;
-      this.trustedRoot = trustedRoot;
+      this.remoteMirror = Preconditions.checkNotNull(mirror, "mirror must not be null");
+      this.trustedRoot = Preconditions.checkNotNull(trustedRoot, "trustedRoot must not be null");
       return this;
     }
 
     public Builder cacheValidity(Duration duration) {
-      this.cacheValidity = duration;
+      this.cacheValidity = Preconditions.checkNotNull(duration, "duration must not be null");
       return this;
     }
 
     public Builder tufCacheLocation(Path location) {
-      this.tufCacheLocation = location;
+      this.tufCacheLocation = Preconditions.checkNotNull(location, "location must not be null");
       return this;
+    }
+
+    @VisibleForTesting
+    Path resolveTufCacheLocation() {
+      if (tufCacheLocation != null) {
+        return tufCacheLocation;
+      }
+      return defaultTufCacheLocation != null ? defaultTufCacheLocation.get() : null;
     }
 
     public SigstoreTufClient build() throws IOException {
       Preconditions.checkState(!cacheValidity.isNegative(), "cacheValidity must be non negative");
       Preconditions.checkNotNull(remoteMirror);
       Preconditions.checkNotNull(trustedRoot);
-      if (!Files.isDirectory(tufCacheLocation)) {
-        Files.createDirectories(tufCacheLocation);
+      Path cacheLocation = resolveTufCacheLocation();
+      Preconditions.checkState(
+          cacheLocation != null,
+          "tufCacheLocation must be configured when using a custom TUF mirror");
+      if (!Files.isDirectory(cacheLocation)) {
+        Files.createDirectories(cacheLocation);
       }
       var remoteTargetsLocation = URIFormat.appendPath(remoteMirror, "targets");
-      var filesystemTufStore = FileSystemTufStore.newFileSystemStore(tufCacheLocation);
+      var filesystemTufStore = FileSystemTufStore.newFileSystemStore(cacheLocation);
       var tufUpdater =
           Updater.builder()
               .setTrustedRootPath(trustedRoot)
