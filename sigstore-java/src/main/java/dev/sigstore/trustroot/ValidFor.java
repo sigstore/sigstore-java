@@ -38,7 +38,10 @@ public abstract class ValidFor {
     return !instant.isAfter(getEnd().get());
   }
 
-  public static ValidFor from(TimeRange proto) {
+  public static ValidFor from(TimeRange proto) throws SigstoreConfigurationException {
+    if (!proto.hasStart()) {
+      throw new SigstoreConfigurationException("TimeRange must have a start time");
+    }
     return ImmutableValidFor.builder()
         .start(ProtoMutators.toInstant(proto.getStart()))
         .end(

@@ -97,7 +97,7 @@ class ServiceTest {
   }
 
   @Test
-  void testFrom_ProtoService() {
+  void testFrom_ProtoService() throws SigstoreConfigurationException {
     Timestamp startTimestamp =
         Timestamp.newBuilder().setSeconds(Instant.now().getEpochSecond()).build();
 

@@ -58,7 +58,8 @@ public abstract class CertificateAuthority {
   }
 
   public static CertificateAuthority from(
-      dev.sigstore.proto.trustroot.v1.CertificateAuthority proto) throws CertificateException {
+      dev.sigstore.proto.trustroot.v1.CertificateAuthority proto)
+      throws CertificateException, SigstoreConfigurationException {
     return ImmutableCertificateAuthority.builder()
         .certPath(ProtoMutators.toCertPath(proto.getCertChain().getCertificatesList()))
         .validFor(ValidFor.from(proto.getValidFor()))

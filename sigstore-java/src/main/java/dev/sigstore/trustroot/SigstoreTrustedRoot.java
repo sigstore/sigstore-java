@@ -26,7 +26,6 @@ import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.security.cert.CertificateException;
 import java.util.List;
-import java.util.stream.Collectors;
 import org.immutables.value.Value.Immutable;
 
 @Immutable
@@ -74,11 +73,15 @@ public interface SigstoreTrustedRoot {
       }
     }
 
-    List<TransparencyLog> tlogs =
-        proto.getTlogsList().stream().map(TransparencyLog::from).collect(Collectors.toList());
+    List<TransparencyLog> tlogs = Lists.newArrayList();
+    for (var tlog : proto.getTlogsList()) {
+      tlogs.add(TransparencyLog.from(tlog));
+    }
 
-    List<TransparencyLog> ctlogs =
-        proto.getCtlogsList().stream().map(TransparencyLog::from).collect(Collectors.toList());
+    List<TransparencyLog> ctlogs = Lists.newArrayList();
+    for (var ctlog : proto.getCtlogsList()) {
+      ctlogs.add(TransparencyLog.from(ctlog));
+    }
 
     List<CertificateAuthority> tsas = Lists.newArrayList();
     for (var timestampAuthority : proto.getTimestampAuthoritiesList()) {

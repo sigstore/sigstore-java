@@ -18,9 +18,16 @@ package dev.sigstore.trustroot;
 import static org.junit.jupiter.api.AssertionFailureBuilder.assertionFailure;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.google.common.io.Resources;
+import dev.sigstore.json.ProtoJson;
+import dev.sigstore.proto.trustroot.v1.TrustedRoot;
+import java.io.ByteArrayInputStream;
+import java.io.IOException;
+import java.io.InputStreamReader;
+import java.nio.charset.StandardCharsets;
 import java.time.ZonedDateTime;
 import java.util.List;
 import org.bouncycastle.util.encoders.Base64;
@@ -247,6 +254,61 @@ class SigstoreTrustedRootTest {
 
     assertEquals(0, CertificateAuthority.find(trustRoot.getTSAs(), timeBeforeStart).size());
     assertEquals(0, CertificateAuthority.find(trustRoot.getTSAs(), timeAfterEnd).size());
+  }
+
+  @Test
+  public void from_missingValidForStart_throws() throws Exception {
+    var tlogMissingStart = loadTrustedRootProto();
+    tlogMissingStart.getTlogsBuilder(0).getPublicKeyBuilder().getValidForBuilder().clearStart();
+    assertThrows(
+        SigstoreConfigurationException.class, () -> SigstoreTrustedRoot.from(tlogMissingStart));
+
+    var tlogMissingValidFor = loadTrustedRootProto();
+    tlogMissingValidFor.getTlogsBuilder(0).getPublicKeyBuilder().clearValidFor();
+    assertThrows(
+        SigstoreConfigurationException.class, () -> SigstoreTrustedRoot.from(tlogMissingValidFor));
+
+    var ctlogMissingStart = loadTrustedRootProto();
+    ctlogMissingStart.getCtlogsBuilder(0).getPublicKeyBuilder().getValidForBuilder().clearStart();
+    assertThrows(
+        SigstoreConfigurationException.class, () -> SigstoreTrustedRoot.from(ctlogMissingStart));
+
+    var caMissingStart = loadTrustedRootProto();
+    caMissingStart.getCertificateAuthoritiesBuilder(0).getValidForBuilder().clearStart();
+    assertThrows(
+        SigstoreConfigurationException.class, () -> SigstoreTrustedRoot.from(caMissingStart));
+
+    var tsaMissingStart = loadTrustedRootProto();
+    tsaMissingStart.getTimestampAuthoritiesBuilder(0).getValidForBuilder().clearStart();
+    assertThrows(
+        SigstoreConfigurationException.class, () -> SigstoreTrustedRoot.from(tsaMissingStart));
+  }
+
+  @Test
+  public void from_jsonWithEmptyValidFor_throws() throws Exception {
+    String json =
+        Resources.toString(
+                Resources.getResource("dev/sigstore/trustroot/trusted_root.json"),
+                StandardCharsets.UTF_8)
+            .replace("\"start\": \"2021-01-12T11:53:27.000Z\"", "");
+    var ex =
+        assertThrows(
+            SigstoreConfigurationException.class,
+            () ->
+                SigstoreTrustedRoot.from(
+                    new ByteArrayInputStream(json.getBytes(StandardCharsets.UTF_8))));
+    assertEquals("TimeRange must have a start time", ex.getMessage());
+  }
+
+  private static TrustedRoot.Builder loadTrustedRootProto() throws IOException {
+    var builder = TrustedRoot.newBuilder();
+    try (var reader =
+        new InputStreamReader(
+            Resources.getResource("dev/sigstore/trustroot/trusted_root.json").openStream(),
+            StandardCharsets.UTF_8)) {
+      ProtoJson.parser().merge(reader, builder);
+    }
+    return builder;
   }
 
   private void assertTLogEntryIsPresent(
