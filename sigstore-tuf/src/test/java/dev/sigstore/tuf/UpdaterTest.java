@@ -20,12 +20,16 @@ import static dev.sigstore.tuf.json.TufGsonSupplier.TUF_GSON;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertThrowsExactly;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
+import com.google.common.base.Throwables;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.io.Resources;
@@ -82,6 +86,7 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.slf4j.event.Level;
 
 class UpdaterTest {
@@ -1404,6 +1409,55 @@ class UpdaterTest {
     Role role = ImmutableRootRole.builder().addKeyids(k1, k2, k3).threshold(3).build();
     var updater = Updater.builder().setVerifiers(Verifiers::newVerifier).build();
     assertDoesNotThrow(() -> updater.verifyDelegate(sigs, publicKeys, role, material));
+  }
+
+  @ParameterizedTest
+  @ValueSource(ints = {0, -1, Integer.MIN_VALUE})
+  public void testVerifyDelegate_invalidThreshold_throwsTufException(int threshold) {
+    Role invalidRole =
+        new Role() {
+          @Override
+          public List<String> getKeyids() {
+            return ImmutableList.of();
+          }
+
+          @Override
+          public int getThreshold() {
+            return threshold;
+          }
+        };
+    var ex =
+        assertThrowsExactly(
+            TufException.class,
+            () ->
+                createAlwaysVerifyingUpdater()
+                    .verifyDelegate(
+                        ImmutableList.of(),
+                        ImmutableMap.of(),
+                        invalidRole,
+                        "payload".getBytes(StandardCharsets.UTF_8)));
+    assertThat(ex.getMessage()).contains("Role threshold must be at least 1, got " + threshold);
+  }
+
+  @Test
+  public void testUpdateRoot_timestampRoleZeroThreshold_rejectedWithoutPersisting()
+      throws Exception {
+    JsonObject rootJson =
+        JsonParser.parseString(Files.readString(UPDATER_SYNTHETIC_TRUSTED_ROOT)).getAsJsonObject();
+    rootJson
+        .getAsJsonObject("signed")
+        .getAsJsonObject("roles")
+        .getAsJsonObject(RootRole.TIMESTAMP)
+        .addProperty("threshold", 0);
+    Path invalidRoot = localStorePath.resolve("invalid-root.json");
+    Files.writeString(invalidRoot, rootJson.toString());
+
+    var updater = createTimeStaticUpdater(localStorePath, invalidRoot);
+    JsonParseException ex = assertThrows(JsonParseException.class, updater::updateRoot);
+    Throwable rootCause = Throwables.getRootCause(ex);
+    assertInstanceOf(IllegalStateException.class, rootCause);
+    assertEquals("Role threshold must be at least 1, got 0", rootCause.getMessage());
+    assertFalse(Files.exists(localStorePath.resolve("root.json")));
   }
 
   private static KeyPair generateEcKeyPair(String curveName) throws Exception {

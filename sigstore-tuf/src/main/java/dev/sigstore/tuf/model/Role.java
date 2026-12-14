@@ -15,7 +15,9 @@
  */
 package dev.sigstore.tuf.model;
 
+import com.google.common.base.Preconditions;
 import java.util.List;
+import org.immutables.value.Value;
 
 /**
  * TUF uses roles to define the set of actions a party can perform. The concept of roles allows TUF
@@ -29,6 +31,12 @@ public interface Role {
   /** A list of trusted keys for this role. */
   List<String> getKeyids();
 
-  /** The minimum number of keys required to trust this role's metadata. */
+  /** The minimum number of keys required to trust this role's metadata (must be at least 1). */
   int getThreshold();
+
+  @Value.Check
+  default void checkThreshold() {
+    Preconditions.checkState(
+        getThreshold() >= 1, "Role threshold must be at least 1, got %s", getThreshold());
+  }
 }
