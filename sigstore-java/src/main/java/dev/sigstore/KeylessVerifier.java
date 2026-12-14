@@ -316,7 +316,16 @@ public class KeylessVerifier {
     // this ensures the provided artifact digest matches what may have come from a bundle (in
     // keyless signature)
     if (messageSignature.getMessageDigest().isPresent()) {
-      var bundleDigest = messageSignature.getMessageDigest().get().getDigest();
+      var messageDigest = messageSignature.getMessageDigest().get();
+      if (!hashAlgorithm.equals(messageDigest.getHashAlgorithm())) {
+        throw new KeylessVerificationException(
+            "Bundle message digest algorithm ("
+                + messageDigest.getHashAlgorithm()
+                + ") does not match expected hash algorithm ("
+                + hashAlgorithm
+                + ")");
+      }
+      var bundleDigest = messageDigest.getDigest();
       if (!Arrays.equals(artifactDigest, bundleDigest)) {
         throw new KeylessVerificationException(
             "Provided artifact digest does not match digest used for verification"
@@ -382,11 +391,7 @@ public class KeylessVerifier {
             "Could not parse hashedrekord from log entry body", re);
       }
 
-      try {
-        ProtoMutators.toHashAlgorithm(logEntrySpec.getData().getAlgorithm());
-      } catch (UnsupportedAlgorithmException ex) {
-        throw new KeylessVerificationException("Unsupported digest algorithm in log entry", ex);
-      }
+      checkHashedRekordV002HashAlgorithm(logEntrySpec, hashAlgorithm);
 
       if (!Arrays.equals(logEntrySpec.getData().getDigest().toByteArray(), artifactDigest)) {
         throw new KeylessVerificationException(
@@ -452,7 +457,8 @@ public class KeylessVerifier {
               if (subject.getDigest().containsKey(hashName)) {
                 try {
                   var digestBytes = Hex.decodeStrict(subject.getDigest().get(hashName));
-                  return Arrays.equals(artifactDigest, digestBytes);
+                  return digestBytes.length == hashAlgorithm.getLength()
+                      && Arrays.equals(artifactDigest, digestBytes);
                 } catch (DecoderException de) {
                   // ignore (assume false)
                 }
@@ -555,6 +561,8 @@ public class KeylessVerifier {
         throw new KeylessVerificationException("Could not parse DSSE from log entry body", re);
       }
 
+      checkHashedRekordV002HashAlgorithm(logEntrySpec, hashAlgorithm);
+
       // check if the digest over the dsse pae matches the digest in the transparency log entry
       byte[] calculatedDigest = hashing.hashBytes(dsseEnvelope.getPAE()).asBytes();
       if (!Arrays.equals(logEntrySpec.getData().getDigest().toByteArray(), calculatedDigest)) {
@@ -586,6 +594,25 @@ public class KeylessVerifier {
     } else {
       throw new KeylessVerificationException(
           "Unsupported entry type: '" + kind + ":" + version + "' for DSSE bundle");
+    }
+  }
+
+  private static void checkHashedRekordV002HashAlgorithm(
+      HashedRekordLogEntryV002 logEntrySpec, AlgorithmRegistry.HashAlgorithm expectedHashAlgorithm)
+      throws KeylessVerificationException {
+    AlgorithmRegistry.HashAlgorithm logEntryHashAlgorithm;
+    try {
+      logEntryHashAlgorithm = ProtoMutators.toHashAlgorithm(logEntrySpec.getData().getAlgorithm());
+    } catch (UnsupportedAlgorithmException ex) {
+      throw new KeylessVerificationException("Unsupported digest algorithm in log entry", ex);
+    }
+    if (!expectedHashAlgorithm.equals(logEntryHashAlgorithm)) {
+      throw new KeylessVerificationException(
+          "Digest algorithm in log entry ("
+              + logEntryHashAlgorithm
+              + ") does not match expected hash algorithm ("
+              + expectedHashAlgorithm
+              + ")");
     }
   }
 }
