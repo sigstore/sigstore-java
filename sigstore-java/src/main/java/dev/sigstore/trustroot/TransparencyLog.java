@@ -35,7 +35,7 @@ public interface TransparencyLog {
 
   // TODO (https://github.com/sigstore/sigstore-java/issues/987) move off of log_id
   @SuppressWarnings("deprecation")
-  static TransparencyLog from(TransparencyLogInstance proto) {
+  static TransparencyLog from(TransparencyLogInstance proto) throws SigstoreConfigurationException {
     return ImmutableTransparencyLog.builder()
         .baseUrl(URI.create(proto.getBaseUrl()))
         .hashAlgorithm(proto.getHashAlgorithm().name())

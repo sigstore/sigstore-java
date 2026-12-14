@@ -16,8 +16,12 @@
 package dev.sigstore.trustroot;
 
 import com.google.common.io.Resources;
+import dev.sigstore.json.ProtoJson;
+import dev.sigstore.proto.trustroot.v1.SigningConfig;
 import dev.sigstore.trustroot.Service.Config.Selector;
 import java.io.IOException;
+import java.io.InputStreamReader;
+import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.List;
 import org.junit.jupiter.api.Assertions;
@@ -63,6 +67,25 @@ class SigstoreSigningConfigTest {
 
     Assertions.assertEquals(Selector.ANY, signingConfig.getTsaConfig().getSelector());
     Assertions.assertTrue(signingConfig.getTsas().isEmpty());
+  }
+
+  @Test
+  public void testFrom_serviceMissingValidForStart_throws() throws IOException {
+    var builder = SigningConfig.newBuilder();
+    try (var reader =
+        new InputStreamReader(
+            Resources.getResource("dev/sigstore/trustroot/staging_signing_config.v0.2.json")
+                .openStream(),
+            StandardCharsets.UTF_8)) {
+      ProtoJson.parser().merge(reader, builder);
+    }
+    builder.getRekorTlogUrlsBuilder(0).getValidForBuilder().clearStart();
+    Assertions.assertThrows(
+        SigstoreConfigurationException.class, () -> SigstoreSigningConfig.from(builder.build()));
+
+    builder.getRekorTlogUrlsBuilder(0).clearValidFor();
+    Assertions.assertThrows(
+        SigstoreConfigurationException.class, () -> SigstoreSigningConfig.from(builder.build()));
   }
 
   void assertServiceMatches(

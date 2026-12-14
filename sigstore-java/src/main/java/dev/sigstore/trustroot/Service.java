@@ -36,7 +36,8 @@ public interface Service {
   /** The validity window in which this service may be used for signing. */
   ValidFor getValidFor();
 
-  static Service from(dev.sigstore.proto.trustroot.v1.Service service) {
+  static Service from(dev.sigstore.proto.trustroot.v1.Service service)
+      throws SigstoreConfigurationException {
     return ImmutableService.builder()
         .apiVersion(service.getMajorApiVersion())
         .validFor(ValidFor.from(service.getValidFor()))

@@ -53,7 +53,8 @@ public abstract class PublicKey {
     throw new InvalidKeySpecException("Unsupported key algorithm: " + getKeyDetails());
   }
 
-  public static PublicKey from(dev.sigstore.proto.common.v1.PublicKey proto) {
+  public static PublicKey from(dev.sigstore.proto.common.v1.PublicKey proto)
+      throws SigstoreConfigurationException {
     return ImmutablePublicKey.builder()
         .rawBytes(proto.getRawBytes().toByteArray())
         .keyDetails(proto.getKeyDetails().name())

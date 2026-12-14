@@ -21,8 +21,8 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.List;
-import java.util.stream.Collectors;
 import org.immutables.value.Value.Immutable;
 
 /**
@@ -77,7 +77,12 @@ public interface SigstoreSigningConfig {
   }
 
   private static List<Service> protoToServiceList(
-      List<dev.sigstore.proto.trustroot.v1.Service> serviceList) {
-    return serviceList.stream().map(Service::from).collect(Collectors.toList());
+      List<dev.sigstore.proto.trustroot.v1.Service> serviceList)
+      throws SigstoreConfigurationException {
+    List<Service> services = new ArrayList<>(serviceList.size());
+    for (var service : serviceList) {
+      services.add(Service.from(service));
+    }
+    return services;
   }
 }
