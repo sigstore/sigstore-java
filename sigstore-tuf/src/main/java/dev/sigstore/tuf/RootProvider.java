@@ -44,6 +44,11 @@ public interface RootProvider {
   }
 
   static RootProvider fromFile(Path path) {
-    return () -> Files.readString(path);
+    return () -> {
+      if (Files.size(path) > MetaFetcher.MAX_META_BYTES) {
+        throw new FileExceedsMaxLengthException(path.toString(), MetaFetcher.MAX_META_BYTES);
+      }
+      return Files.readString(path);
+    };
   }
 }
