@@ -15,18 +15,26 @@
  */
 package dev.sigstore.fulcio.client;
 
+import com.google.common.hash.Hashing;
 import com.google.common.io.Resources;
 import dev.sigstore.ImmutableCTLogOptions;
 import dev.sigstore.VerificationOptions.CTLogOptions;
 import dev.sigstore.bundle.Bundle;
 import dev.sigstore.encryption.certificates.Certificates;
+import dev.sigstore.encryption.certificates.transparency.CTConstants;
+import dev.sigstore.encryption.certificates.transparency.CertificateEntry;
+import dev.sigstore.encryption.certificates.transparency.DigitallySigned;
+import dev.sigstore.encryption.certificates.transparency.Serialization;
+import dev.sigstore.encryption.certificates.transparency.SignedCertificateTimestamp;
 import dev.sigstore.trustroot.CertificateAuthority;
 import dev.sigstore.trustroot.ImmutableCertificateAuthority;
 import dev.sigstore.trustroot.ImmutableLogId;
+import dev.sigstore.trustroot.ImmutablePublicKey;
 import dev.sigstore.trustroot.ImmutableSubject;
 import dev.sigstore.trustroot.ImmutableTransparencyLog;
 import dev.sigstore.trustroot.ImmutableValidFor;
 import dev.sigstore.trustroot.SigstoreTrustedRoot;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.StringReader;
 import java.math.BigInteger;
@@ -34,8 +42,10 @@ import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
+import java.security.Signature;
 import java.security.cert.CertPath;
 import java.security.cert.X509Certificate;
+import java.security.spec.ECGenParameterSpec;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Collections;
@@ -45,6 +55,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.stream.Stream;
 import org.bouncycastle.asn1.ASN1ObjectIdentifier;
+import org.bouncycastle.asn1.DEROctetString;
 import org.bouncycastle.asn1.x500.X500Name;
 import org.bouncycastle.asn1.x509.BasicConstraints;
 import org.bouncycastle.asn1.x509.ExtendedKeyUsage;
@@ -357,6 +368,107 @@ public class FulcioVerifierTest {
             "malformed non-critical EKU (CA certPath)", malformedEku, true, unparseableEku));
   }
 
+  @Test
+  public void validSigningCert_ecdsaP384LeafAndEmbeddedP384Sct() throws Exception {
+    var kpg = KeyPairGenerator.getInstance("EC");
+    kpg.initialize(new ECGenParameterSpec("secp384r1"));
+    var ctKeyPair = kpg.generateKeyPair();
+    byte[] ctKeyBytes = ctKeyPair.getPublic().getEncoded();
+    byte[] ctLogId = Hashing.sha256().hashBytes(ctKeyBytes).asBytes();
+
+    var testCa = new TestCa();
+    var p384CtLog =
+        ImmutableTransparencyLog.builder()
+            .baseUrl(URI.create("https://ct-p384.example.com"))
+            .hashAlgorithm("SHA2_256")
+            .logId(ImmutableLogId.builder().keyId(ctLogId).build())
+            .publicKey(
+                ImmutablePublicKey.builder()
+                    .rawBytes(ctKeyBytes)
+                    .keyDetails("PKIX_ECDSA_P384_SHA_384")
+                    .validFor(
+                        ImmutableValidFor.builder()
+                            .start(testCa.now.minus(Duration.ofHours(1)))
+                            .build())
+                    .build())
+            .build();
+
+    // Build an ephemeral ECDSA P-384 precertificate, sign an RFC 6962 SCT with the P-384 CT log
+    // key using SHA384withECDSA, embed the SCT list extension, and verify end-to-end.
+    var p384LeafKey = kpg.generateKeyPair().getPublic();
+    var precert = testCa.leaf().buildWithPublicKey(p384LeafKey);
+    byte[] issuerKeyHash =
+        Hashing.sha256().hashBytes(testCa.rootCert.getPublicKey().getEncoded()).asBytes();
+    var certEntry =
+        CertificateEntry.createForPrecertificate(precert.getTBSCertificate(), issuerKeyHash);
+    long sctTimestamp = testCa.now.toEpochMilli();
+    var sctTemplate =
+        new SignedCertificateTimestamp(
+            SignedCertificateTimestamp.Version.V1,
+            ctLogId,
+            sctTimestamp,
+            new byte[0],
+            new DigitallySigned(
+                DigitallySigned.HashAlgorithm.SHA384,
+                DigitallySigned.SignatureAlgorithm.ECDSA,
+                new byte[0]),
+            SignedCertificateTimestamp.Origin.EMBEDDED);
+    Signature sctSigner = Signature.getInstance("SHA384withECDSA");
+    sctSigner.initSign(ctKeyPair.getPrivate());
+    sctSigner.update(sctTemplate.encodeTBS(certEntry));
+    byte[] sctSigBytes = sctSigner.sign();
+
+    byte[] sctListExtValue = encodeEmbeddedSctListExtension(ctLogId, sctTimestamp, sctSigBytes);
+    var leafWithSct =
+        testCa
+            .leaf()
+            .ext(new ASN1ObjectIdentifier(CTConstants.X509_SCT_LIST_OID), false, sctListExtValue)
+            .buildWithPublicKey(p384LeafKey);
+
+    var verifier = FulcioVerifier.newFulcioVerifier(List.of(testCa.authority), List.of(p384CtLog));
+    verifier.verifySigningCertificate(Certificates.toCertPath(leafWithSct), enabledCTLog());
+
+    // Tampering with the SCT signature must fail verification.
+    byte[] badSigBytes = sctSigBytes.clone();
+    badSigBytes[badSigBytes.length - 1] ^= 0x01;
+    var leafWithBadSct =
+        testCa
+            .leaf()
+            .ext(
+                new ASN1ObjectIdentifier(CTConstants.X509_SCT_LIST_OID),
+                false,
+                encodeEmbeddedSctListExtension(ctLogId, sctTimestamp, badSigBytes))
+            .buildWithPublicKey(p384LeafKey);
+    var ex =
+        Assertions.assertThrows(
+            FulcioVerificationException.class,
+            () ->
+                verifier.verifySigningCertificate(
+                    Certificates.toCertPath(leafWithBadSct), enabledCTLog()));
+    Assertions.assertEquals("No valid SCTs were found, all(1) SCTs were invalid", ex.getMessage());
+  }
+
+  private static byte[] encodeEmbeddedSctListExtension(
+      byte[] ctLogId, long timestampMillis, byte[] signatureBytes) throws Exception {
+    var sctOut = new ByteArrayOutputStream();
+    Serialization.writeNumber(sctOut, 0, CTConstants.VERSION_LENGTH); // V1
+    Serialization.writeFixedBytes(sctOut, ctLogId);
+    Serialization.writeNumber(sctOut, timestampMillis, CTConstants.TIMESTAMP_LENGTH);
+    Serialization.writeVariableBytes(sctOut, new byte[0], CTConstants.EXTENSIONS_LENGTH_BYTES);
+    Serialization.writeNumber(sctOut, 5, CTConstants.HASH_ALGORITHM_LENGTH); // SHA384
+    Serialization.writeNumber(sctOut, 3, CTConstants.SIGNATURE_ALGORITHM_LENGTH); // ECDSA
+    Serialization.writeVariableBytes(sctOut, signatureBytes, CTConstants.SIGNATURE_LENGTH_BYTES);
+    byte[] serializedSct = sctOut.toByteArray();
+
+    var listBody = new ByteArrayOutputStream();
+    Serialization.writeVariableBytes(
+        listBody, serializedSct, CTConstants.SERIALIZED_SCT_LENGTH_BYTES);
+    var listOut = new ByteArrayOutputStream();
+    Serialization.writeVariableBytes(
+        listOut, listBody.toByteArray(), CTConstants.SCT_LIST_LENGTH_BYTES);
+    return new DEROctetString(listOut.toByteArray()).getEncoded();
+  }
+
   private static @NonNull ImmutableCTLogOptions enabledCTLog() {
     return CTLogOptions.builder().isEnabled(true).build();
   }
@@ -450,10 +562,20 @@ public class FulcioVerifierTest {
       }
 
       X509Certificate build() throws Exception {
-        return build(name, signer());
+        return build(name, signer(), newKeyPair().getPublic());
+      }
+
+      X509Certificate buildWithPublicKey(java.security.PublicKey publicKey) throws Exception {
+        return build(name, signer(), publicKey);
       }
 
       X509Certificate build(X500Name issuer, ContentSigner contentSigner) throws Exception {
+        return build(issuer, contentSigner, newKeyPair().getPublic());
+      }
+
+      X509Certificate build(
+          X500Name issuer, ContentSigner contentSigner, java.security.PublicKey publicKey)
+          throws Exception {
         var builder =
             new JcaX509v3CertificateBuilder(
                 issuer,
@@ -461,7 +583,7 @@ public class FulcioVerifierTest {
                 Date.from(now.minus(Duration.ofMinutes(1))),
                 Date.from(now.plus(Duration.ofMinutes(10))),
                 new X500Name(""),
-                newKeyPair().getPublic());
+                publicKey);
         for (var extension : extensions.values()) {
           builder.addExtension(extension);
         }

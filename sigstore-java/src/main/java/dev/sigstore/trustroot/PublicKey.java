@@ -33,7 +33,13 @@ public abstract class PublicKey {
   public java.security.PublicKey toJavaPublicKey()
       throws NoSuchAlgorithmException, InvalidKeySpecException {
     if (getKeyDetails().equals("PKIX_ECDSA_P256_SHA_256")) {
-      return Keys.parseEcdsa(getRawBytes());
+      return Keys.parseEcdsaP256(getRawBytes());
+    }
+    if (getKeyDetails().equals("PKIX_ECDSA_P384_SHA_384")) {
+      return Keys.parseEcdsaP384(getRawBytes());
+    }
+    if (getKeyDetails().equals("PKIX_ECDSA_P521_SHA_512")) {
+      return Keys.parseEcdsaP521(getRawBytes());
     }
     if (getKeyDetails().startsWith("PKIX_RSA")) {
       return Keys.parseRsa(getRawBytes());

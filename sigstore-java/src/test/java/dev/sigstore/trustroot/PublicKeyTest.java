@@ -17,11 +17,25 @@ package dev.sigstore.trustroot;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import dev.sigstore.AlgorithmRegistry;
+import java.security.KeyPairGenerator;
+import java.security.spec.ECGenParameterSpec;
 import java.security.spec.InvalidKeySpecException;
 import java.time.Instant;
+import java.util.Arrays;
+import org.bouncycastle.asn1.DERBitString;
+import org.bouncycastle.asn1.sec.SECNamedCurves;
+import org.bouncycastle.asn1.x509.AlgorithmIdentifier;
+import org.bouncycastle.asn1.x509.SubjectPublicKeyInfo;
+import org.bouncycastle.asn1.x9.X9ECParameters;
+import org.bouncycastle.asn1.x9.X9ObjectIdentifiers;
+import org.bouncycastle.jce.provider.BouncyCastleProvider;
 import org.bouncycastle.util.encoders.Base64;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 class PublicKeyTest {
 
@@ -31,7 +45,115 @@ class PublicKeyTest {
         makeKey(
             "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEDODRU688UYGuy54mNUlaEBiQdTE9nYLr0lg6RXowI/QV/RE1azBn4Eg5/2uTOMbhB1/gfcHzijzFi9Tk+g1Prg==",
             "PKIX_ECDSA_P256_SHA_256");
-    Assertions.assertEquals("ECDSA", pk.toJavaPublicKey().getAlgorithm());
+    var javaKey = pk.toJavaPublicKey();
+    Assertions.assertEquals("ECDSA", javaKey.getAlgorithm());
+    Assertions.assertEquals(
+        AlgorithmRegistry.SigningAlgorithm.PKIX_ECDSA_P256_SHA_256,
+        AlgorithmRegistry.getSigningAlgorithm(javaKey));
+  }
+
+  @Test
+  void toJavaPublicKey_ecdsaP384() throws Exception {
+    var pk = makeKey(generateEcKeyEncoded("secp384r1"), "PKIX_ECDSA_P384_SHA_384");
+    var javaKey = pk.toJavaPublicKey();
+    Assertions.assertEquals("ECDSA", javaKey.getAlgorithm());
+    Assertions.assertEquals(
+        AlgorithmRegistry.SigningAlgorithm.PKIX_ECDSA_P384_SHA_384,
+        AlgorithmRegistry.getSigningAlgorithm(javaKey));
+  }
+
+  @Test
+  void toJavaPublicKey_ecdsaP521() throws Exception {
+    var pk = makeKey(generateEcKeyEncoded("secp521r1"), "PKIX_ECDSA_P521_SHA_512");
+    var javaKey = pk.toJavaPublicKey();
+    Assertions.assertEquals("ECDSA", javaKey.getAlgorithm());
+    Assertions.assertEquals(
+        AlgorithmRegistry.SigningAlgorithm.PKIX_ECDSA_P521_SHA_512,
+        AlgorithmRegistry.getSigningAlgorithm(javaKey));
+  }
+
+  @ParameterizedTest
+  @CsvSource({
+    "secp256r1, PKIX_ECDSA_P384_SHA_384",
+    "secp256r1, PKIX_ECDSA_P521_SHA_512",
+    "secp384r1, PKIX_ECDSA_P256_SHA_256",
+    "secp384r1, PKIX_ECDSA_P521_SHA_512",
+    "secp521r1, PKIX_ECDSA_P256_SHA_256",
+    "secp521r1, PKIX_ECDSA_P384_SHA_384"
+  })
+  void toJavaPublicKey_ecdsaCurveMismatch(String curveName, String keyDetails) throws Exception {
+    var pk = makeKey(generateEcKeyEncoded(curveName), keyDetails);
+    Assertions.assertThrows(InvalidKeySpecException.class, pk::toJavaPublicKey);
+  }
+
+  @Test
+  void toJavaPublicKey_ecdsaUnsupportedCurve() throws Exception {
+    var kpg = KeyPairGenerator.getInstance("EC", new BouncyCastleProvider());
+    kpg.initialize(new ECGenParameterSpec("secp256k1"));
+    var pk = makeKey(kpg.generateKeyPair().getPublic().getEncoded(), "PKIX_ECDSA_P256_SHA_256");
+    Assertions.assertThrows(InvalidKeySpecException.class, pk::toJavaPublicKey);
+  }
+
+  @Test
+  void toJavaPublicKey_ecdsaExplicitCurveRejected() throws Exception {
+    byte[] namedSpkiBytes = generateEcKeyEncoded("secp384r1");
+    SubjectPublicKeyInfo namedSpki = SubjectPublicKeyInfo.getInstance(namedSpkiBytes);
+    X9ECParameters ecParams = SECNamedCurves.getByName("secp384r1");
+    SubjectPublicKeyInfo explicitSpki =
+        new SubjectPublicKeyInfo(
+            new AlgorithmIdentifier(X9ObjectIdentifiers.id_ecPublicKey, ecParams),
+            namedSpki.getPublicKeyData().getOctets());
+    var pk = makeKey(explicitSpki.getEncoded(), "PKIX_ECDSA_P384_SHA_384");
+    Assertions.assertThrows(InvalidKeySpecException.class, pk::toJavaPublicKey);
+  }
+
+  @Test
+  void toJavaPublicKey_ecdsaNonEcAlgorithmRejected() {
+    var pk =
+        makeKey(
+            "MCowBQYDK2VwAyEAPn+AREHoBaZ7wgS1zBqpxmLSGnyhxXj4lFxSdWVB8o8=",
+            "PKIX_ECDSA_P384_SHA_384");
+    Assertions.assertThrows(InvalidKeySpecException.class, pk::toJavaPublicKey);
+  }
+
+  @Test
+  void toJavaPublicKey_ecdsaTrailingBytesRejected() throws Exception {
+    byte[] validSpki = generateEcKeyEncoded("secp384r1");
+    byte[] withTrailingByte = Arrays.copyOf(validSpki, validSpki.length + 1);
+    var pk = makeKey(withTrailingByte, "PKIX_ECDSA_P384_SHA_384");
+    Assertions.assertThrows(InvalidKeySpecException.class, pk::toJavaPublicKey);
+  }
+
+  @Test
+  void toJavaPublicKey_ecdsaNonZeroPadBitsRejected() throws Exception {
+    // Find a valid P-384 public key whose point encoding ends in an even byte so DERBitString
+    // with padBits=1 is canonical DER and specifically triggers the padBits != 0 check.
+    SubjectPublicKeyInfo validSpki = null;
+    byte[] octets = null;
+    for (int i = 0; i < 64; i++) {
+      SubjectPublicKeyInfo candidate =
+          SubjectPublicKeyInfo.getInstance(generateEcKeyEncoded("secp384r1"));
+      byte[] candidateOctets = candidate.getPublicKeyData().getOctets();
+      if ((candidateOctets[candidateOctets.length - 1] & 1) == 0) {
+        validSpki = candidate;
+        octets = candidateOctets;
+        break;
+      }
+    }
+    Assertions.assertNotNull(validSpki, "Failed to generate an even-ending P-384 public key");
+    SubjectPublicKeyInfo badPadBits =
+        new SubjectPublicKeyInfo(validSpki.getAlgorithm(), new DERBitString(octets, 1));
+    var pk = makeKey(badPadBits.getEncoded(), "PKIX_ECDSA_P384_SHA_384");
+    var ex = Assertions.assertThrows(InvalidKeySpecException.class, pk::toJavaPublicKey);
+    Assertions.assertEquals("Invalid ECDSA SubjectPublicKeyInfo structure", ex.getMessage());
+    Assertions.assertNull(ex.getCause());
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"PKIX_ECDSA_P384_SHA_256", "PKIX_ECDSA_P521_SHA_256", "UNKNOWN"})
+  void toJavaPublicKey_unsupportedKeyDetails(String keyDetails) throws Exception {
+    var pk = makeKey(generateEcKeyEncoded("secp384r1"), keyDetails);
+    Assertions.assertThrows(InvalidKeySpecException.class, pk::toJavaPublicKey);
   }
 
   @Test
@@ -68,9 +190,19 @@ class PublicKeyTest {
     Assertions.assertThrows(InvalidKeySpecException.class, pk::toJavaPublicKey);
   }
 
+  static byte[] generateEcKeyEncoded(String curveName) throws Exception {
+    var kpg = KeyPairGenerator.getInstance("EC");
+    kpg.initialize(new ECGenParameterSpec(curveName));
+    return kpg.generateKeyPair().getPublic().getEncoded();
+  }
+
   static PublicKey makeKey(String b64, String keyDetails) {
+    return makeKey(Base64.decode(b64), keyDetails);
+  }
+
+  static PublicKey makeKey(byte[] rawBytes, String keyDetails) {
     return ImmutablePublicKey.builder()
-        .rawBytes(Base64.decode(b64))
+        .rawBytes(rawBytes)
         .keyDetails(keyDetails)
         .validFor(ImmutableValidFor.builder().start(Instant.now()).build())
         .build();
