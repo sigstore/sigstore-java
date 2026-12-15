@@ -162,10 +162,16 @@ public class KeylessVerifier {
     }
   }
 
-  /** Convenience wrapper around {@link #verify(byte[], Bundle, VerificationOptions)}. */
+  /**
+   * Convenience wrapper around {@link #verify(byte[], Bundle, VerificationOptions)}. For DSSE
+   * bundles, the artifact is hashed with SHA-256 to match the in-toto statement subjects.
+   */
   public void verify(Path artifact, Bundle bundle, VerificationOptions options)
       throws KeylessVerificationException {
-    var hashAlgorithm = findHashAlgorithm(bundle);
+    var hashAlgorithm =
+        bundle.getDsseEnvelope().isPresent()
+            ? AlgorithmRegistry.HashAlgorithm.SHA2_256
+            : findHashAlgorithm(bundle);
     try {
       var artifactDigest =
           Files.asByteSource(artifact.toFile()).hash(Hashers.from(hashAlgorithm)).asBytes();
@@ -179,8 +185,9 @@ public class KeylessVerifier {
    * Verify that the inputs can attest to the validity of a signature using sigstore's keyless
    * infrastructure. If no exception is thrown, it should be assumed verification has passed.
    *
-   * @param artifactDigest the digest of the artifact that is being verified, this must match the
-   *     scheme used to sign the artifact
+   * @param artifactDigest the digest of the artifact that is being verified; for message signature
+   *     bundles this must match the signing hash algorithm, and for DSSE bundles this must be a
+   *     SHA-256 digest matching an in-toto statement subject
    * @param bundle the sigstore signature bundle to verify
    * @param options the keyless verification data and options
    * @throws KeylessVerificationException if the signing information could not be verified
@@ -448,7 +455,8 @@ public class KeylessVerifier {
     }
 
     // find one hash in the subject list that matches the artifact hash
-    var hashName = hashAlgorithm.toLowercaseString();
+    var subjectHashAlgorithm = AlgorithmRegistry.HashAlgorithm.SHA2_256;
+    var hashName = subjectHashAlgorithm.toLowercaseString();
     var hashing = Hashers.from(hashAlgorithm);
 
     if (payload.getSubject().stream()
@@ -457,7 +465,7 @@ public class KeylessVerifier {
               if (subject.getDigest().containsKey(hashName)) {
                 try {
                   var digestBytes = Hex.decodeStrict(subject.getDigest().get(hashName));
-                  return digestBytes.length == hashAlgorithm.getLength()
+                  return digestBytes.length == subjectHashAlgorithm.getLength()
                       && Arrays.equals(artifactDigest, digestBytes);
                 } catch (DecoderException de) {
                   // ignore (assume false)
