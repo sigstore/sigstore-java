@@ -20,10 +20,11 @@ import dev.sigstore.proto.trustroot.v1.ServiceConfiguration;
 import dev.sigstore.proto.trustroot.v1.ServiceSelector;
 import dev.sigstore.proto.trustroot.v1.SigningConfig;
 import dev.sigstore.proto.trustroot.v1.TrustedRoot;
+import dev.sigstore.trustroot.SigstoreConfigurationException;
 import dev.sigstore.trustroot.SigstoreSigningConfig;
 import dev.sigstore.trustroot.SigstoreTrustedRoot;
-import dev.sigstore.tuf.RootProvider;
 import dev.sigstore.tuf.TargetStore;
+import dev.sigstore.tuf.TufException;
 import dev.sigstore.tuf.Updater;
 import dev.sigstore.tuf.json.TufGsonSupplier;
 import dev.sigstore.tuf.model.Root;
@@ -130,6 +131,17 @@ class SigstoreTufClientTest {
     Mockito.verify(mockUpdater, Mockito.times(1)).update();
   }
 
+  @Test
+  public void testForceUpdate_wrapsTufException() throws Exception {
+    var mockUpdater = Mockito.mock(Updater.class);
+    var tufException = new TufException("verification failed");
+    Mockito.doThrow(tufException).when(mockUpdater).update();
+    var client = new SigstoreTufClient(mockUpdater, Duration.ofSeconds(2));
+
+    var ex = Assertions.assertThrows(SigstoreConfigurationException.class, client::forceUpdate);
+    Assertions.assertSame(tufException, ex.getCause());
+  }
+
   private static Updater mockUpdater() throws IOException {
     var serviceConfig = ServiceConfiguration.newBuilder().setSelector(ServiceSelector.ANY).build();
     var trustRootBytes =
@@ -210,7 +222,7 @@ class SigstoreTufClientTest {
   public void testBuilder_customMirrorRequiresExplicitCacheLocation() throws Exception {
     var builder =
         SigstoreTufClient.builder()
-            .tufMirror(URI.create("https://example.com"), RootProvider.fromString("{}"));
+            .tufMirror(URI.create("https://example.com"), TufRootProvider.fromString("{}"));
     Assertions.assertThrows(IllegalStateException.class, builder::build);
     Assertions.assertNotNull(builder.tufCacheLocation(localStorePath).build());
   }
