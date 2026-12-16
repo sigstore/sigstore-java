@@ -1,1 +1,0 @@
-com.google.gson.GsonBuilder @ Use dev.sigstore.json.GsonSupplier.GSON (sigstore-java) or dev.sigstore.tuf.json.TufGsonSupplier.TUF_GSON (sigstore-tuf) instead

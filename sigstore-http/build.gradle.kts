@@ -29,11 +29,6 @@ dependencies {
     testImplementation("org.mockito:mockito-junit-jupiter")
 }
 
-forbiddenApis {
-    signaturesFiles += files("$rootDir/config/forbiddenApis-http.txt")
-    suppressAnnotations = setOf("dev.sigstore.common.forbidden.SuppressForbidden")
-}
-
 tasks.generateBuildInfo {
     packageName.set("dev.sigstore.http.buildinfo")
 }

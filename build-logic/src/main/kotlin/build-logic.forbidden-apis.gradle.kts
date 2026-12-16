@@ -20,7 +20,8 @@ forbiddenApis {
             "jdk-unsafe",
         ),
     )
-    signaturesFiles += files("$rootDir/config/forbiddenApis-bouncycastle.txt")
+    signaturesFiles += files("$rootDir/config/forbiddenApis.txt")
+    suppressAnnotations.add("dev.sigstore.common.forbidden.SuppressForbidden")
 }
 
 if (buildParameters.skipForbiddenApis) {

@@ -33,11 +33,6 @@ dependencies {
     testRuntimeOnly("io.github.netmikey.logunit:logunit-jul:2.0.0")
 }
 
-forbiddenApis {
-    signaturesFiles += files("$rootDir/config/forbiddenApis-common.txt", "$rootDir/config/forbiddenApis-http.txt")
-    suppressAnnotations = setOf("dev.sigstore.common.forbidden.SuppressForbidden")
-}
-
 spotless {
     java {
         targetExclude(
