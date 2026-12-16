@@ -1236,6 +1236,7 @@ public class KeylessVerifierTest {
     Path artifactPath = tempDir.resolve("artifact.txt");
     Files.write(artifactPath, artifactBytes);
     byte[] sha384Digest = Hashing.sha384().hashBytes(artifactBytes).asBytes();
+    byte[] sha256Digest = Hashing.sha256().hashBytes(artifactBytes).asBytes();
     Signature artifactSigner = Signature.getInstance("SHA384withECDSA");
     artifactSigner.initSign(leafKp.getPrivate());
 
@@ -1244,8 +1245,8 @@ public class KeylessVerifierTest {
     Bundle.DsseEnvelope dsseEnvelope = null;
     if (dsse) {
       String statementJson =
-          "{\"_type\":\"https://in-toto.io/Statement/v1\",\"subject\":[{\"name\":\"artifact.txt\",\"digest\":{\"sha384\":\""
-              + Hex.toHexString(sha384Digest)
+          "{\"_type\":\"https://in-toto.io/Statement/v1\",\"subject\":[{\"name\":\"artifact.txt\",\"digest\":{\"sha256\":\""
+              + Hex.toHexString(sha256Digest)
               + "\"}}],\"predicateType\":\"https://example.com/predicate/v1\",\"predicate\":{}}";
       byte[] payloadBytes = statementJson.getBytes(StandardCharsets.UTF_8);
       var unsignedEnvelope =
@@ -1502,18 +1503,18 @@ public class KeylessVerifierTest {
 
     var bundle = bundleBuilder.build();
     verifier.verify(artifactPath, bundle, options);
-    verifier.verify(sha384Digest, bundle, options);
+    verifier.verify(dsse ? sha256Digest : sha384Digest, bundle, options);
 
-    byte[] sha256Digest = Hashing.sha256().hashBytes(artifactBytes).asBytes();
+    byte[] wrongDigest = dsse ? sha384Digest : sha256Digest;
     var wrongDigestEx =
         Assertions.assertThrows(
             KeylessVerificationException.class,
-            () -> verifier.verify(sha256Digest, bundle, options));
+            () -> verifier.verify(wrongDigest, bundle, options));
     MatcherAssert.assertThat(
         wrongDigestEx.getMessage(),
         CoreMatchers.startsWith(
             dsse
-                ? "Provided artifact digest does not match any subject sha384 digests in DSSE payload"
+                ? "Provided artifact digest does not match any subject sha256 digests in DSSE payload"
                 : "Provided artifact digest does not match digest used for verification"));
   }
 
