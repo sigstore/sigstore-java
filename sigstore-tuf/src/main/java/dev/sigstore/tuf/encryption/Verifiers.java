@@ -18,16 +18,21 @@ package dev.sigstore.tuf.encryption;
 import dev.sigstore.tuf.model.Key;
 import java.io.IOException;
 import java.io.StringReader;
+import java.security.GeneralSecurityException;
 import java.security.InvalidKeyException;
+import java.security.KeyFactory;
 import java.security.PublicKey;
 import java.security.Security;
 import org.bouncycastle.asn1.ASN1ObjectIdentifier;
 import org.bouncycastle.asn1.edec.EdECObjectIdentifiers;
+import org.bouncycastle.asn1.nist.NISTObjectIdentifiers;
 import org.bouncycastle.asn1.pkcs.PKCSObjectIdentifiers;
 import org.bouncycastle.asn1.sec.SECObjectIdentifiers;
 import org.bouncycastle.asn1.x509.AlgorithmIdentifier;
 import org.bouncycastle.asn1.x509.SubjectPublicKeyInfo;
 import org.bouncycastle.asn1.x9.X9ObjectIdentifiers;
+import org.bouncycastle.jcajce.spec.MLDSAParameterSpec;
+import org.bouncycastle.jcajce.spec.MLDSAPublicKeySpec;
 import org.bouncycastle.jce.provider.BouncyCastleProvider;
 import org.bouncycastle.openssl.PEMException;
 import org.bouncycastle.openssl.PEMParser;
@@ -66,6 +71,21 @@ public class Verifiers {
     }
     if ("ed25519".equals(keyType) && "ed25519".equals(scheme)) {
       return new Ed25519Verifier(parseEd25519PublicKey(key));
+    }
+    if ("ml-dsa".equals(keyType) && "ml-dsa-44/1".equals(scheme)) {
+      return new MlDsaVerifier(
+          parseMlDsaPublicKey(
+              key, NISTObjectIdentifiers.id_ml_dsa_44, MLDSAParameterSpec.ml_dsa_44));
+    }
+    if ("ml-dsa".equals(keyType) && "ml-dsa-65/1".equals(scheme)) {
+      return new MlDsaVerifier(
+          parseMlDsaPublicKey(
+              key, NISTObjectIdentifiers.id_ml_dsa_65, MLDSAParameterSpec.ml_dsa_65));
+    }
+    if ("ml-dsa".equals(keyType) && "ml-dsa-87/1".equals(scheme)) {
+      return new MlDsaVerifier(
+          parseMlDsaPublicKey(
+              key, NISTObjectIdentifiers.id_ml_dsa_87, MLDSAParameterSpec.ml_dsa_87));
     }
     throw new InvalidKeyException(
         "Unsupported tuf key type and scheme combination: " + keyType + "/" + scheme);
@@ -119,6 +139,33 @@ public class Verifiers {
         new SubjectPublicKeyInfo(
             new AlgorithmIdentifier(EdECObjectIdentifiers.id_Ed25519), keyContents);
     return convertToPublicKey(spki, key.getKeyType());
+  }
+
+  private static PublicKey parseMlDsaPublicKey(
+      Key key, ASN1ObjectIdentifier expectedAlgOid, MLDSAParameterSpec paramSpec)
+      throws InvalidKeyException {
+    var keyType = key.getKeyType();
+    var spki = parsePemSubjectPublicKeyInfo(getPublicKeyVal(key), keyType);
+    var algOid = spki.getAlgorithm().getAlgorithm();
+    if (!expectedAlgOid.equals(algOid)) {
+      throw new InvalidKeyException(
+          "ML-DSA public key algorithm OID "
+              + algOid
+              + " does not match expected algorithm OID "
+              + expectedAlgOid
+              + " for scheme "
+              + key.getScheme());
+    }
+    if (spki.getAlgorithm().getParameters() != null) {
+      throw new InvalidKeyException(
+          "ML-DSA public key AlgorithmIdentifier parameters must be absent");
+    }
+    try {
+      return KeyFactory.getInstance("ML-DSA", BouncyCastleProvider.PROVIDER_NAME)
+          .generatePublic(new MLDSAPublicKeySpec(paramSpec, spki.getPublicKeyData().getOctets()));
+    } catch (GeneralSecurityException | IllegalArgumentException e) {
+      throw new InvalidKeyException("Could not convert " + keyType + " public key", e);
+    }
   }
 
   private static String getPublicKeyVal(Key key) throws InvalidKeyException {
