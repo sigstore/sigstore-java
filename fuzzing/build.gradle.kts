@@ -4,6 +4,7 @@ plugins {
 
 dependencies {
     implementation(project(":sigstore-java"))
+    implementation(project(":sigstore-tuf"))
     implementation("com.code-intelligence:jazzer-api:0.30.0")
     implementation("com.google.guava:guava:33.7.2-jre")
 }

@@ -26,7 +26,6 @@ import dev.sigstore.tuf.FileSystemTufStore;
 import dev.sigstore.tuf.HttpFetcher;
 import dev.sigstore.tuf.MetaFetcher;
 import dev.sigstore.tuf.PassthroughCacheMetaStore;
-import dev.sigstore.tuf.RootProvider;
 import dev.sigstore.tuf.TrustedMetaStore;
 import dev.sigstore.tuf.Updater;
 import java.io.IOException;
@@ -43,7 +42,7 @@ import java.time.Instant;
 import java.util.function.Supplier;
 
 /**
- * Wrapper around {@link dev.sigstore.tuf.Updater} that provides access to sigstore specific
+ * Wrapper around {@code dev.sigstore.tuf.Updater} that provides access to sigstore specific
  * metadata items in a convenient API.
  */
 public class SigstoreTufClient {
@@ -77,15 +76,15 @@ public class SigstoreTufClient {
     this.cacheValidity = cacheValidity;
   }
 
-  public static RootProvider publicGoodRootProvider() {
+  public static TufRootProvider publicGoodRootProvider() {
     return fromBundledResource("/" + PUBLIC_GOOD_ROOT_RESOURCE);
   }
 
-  public static RootProvider stagingRootProvider() {
+  public static TufRootProvider stagingRootProvider() {
     return fromBundledResource("/" + STAGING_ROOT_RESOURCE);
   }
 
-  private static RootProvider fromBundledResource(String resourcePath) {
+  private static TufRootProvider fromBundledResource(String resourcePath) {
     return () -> {
       try (InputStream is = SigstoreTufClient.class.getResourceAsStream(resourcePath)) {
         if (is == null) {
@@ -106,7 +105,7 @@ public class SigstoreTufClient {
     private Supplier<Path> defaultTufCacheLocation;
 
     private URI remoteMirror;
-    private RootProvider trustedRoot;
+    private TufRootProvider trustedRoot;
 
     public Builder usePublicGoodInstance() {
       if (remoteMirror != null || trustedRoot != null) {
@@ -134,7 +133,7 @@ public class SigstoreTufClient {
       return this;
     }
 
-    public Builder tufMirror(URI mirror, RootProvider trustedRoot) {
+    public Builder tufMirror(URI mirror, TufRootProvider trustedRoot) {
       this.remoteMirror = Preconditions.checkNotNull(mirror, "mirror must not be null");
       this.trustedRoot = Preconditions.checkNotNull(trustedRoot, "trustedRoot must not be null");
       return this;
@@ -173,7 +172,7 @@ public class SigstoreTufClient {
       var filesystemTufStore = FileSystemTufStore.newFileSystemStore(cacheLocation);
       var tufUpdater =
           Updater.builder()
-              .setTrustedRootPath(trustedRoot)
+              .setTrustedRootPath(trustedRoot::get)
               .setTrustedMetaStore(
                   TrustedMetaStore.newTrustedMetaStore(
                       PassthroughCacheMetaStore.newPassthroughMetaCache(filesystemTufStore)))
