@@ -30,7 +30,9 @@ import dev.sigstore.tuf.RootProvider;
 import dev.sigstore.tuf.TrustedMetaStore;
 import dev.sigstore.tuf.Updater;
 import java.io.IOException;
+import java.io.InputStream;
 import java.net.URI;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.InvalidKeyException;
@@ -48,8 +50,17 @@ public class SigstoreTufClient {
   @VisibleForTesting static final String TRUST_ROOT_FILENAME = "trusted_root.json";
   @VisibleForTesting static final String SIGNING_CONFIG_FILENAME = "signing_config.v0.2.json";
 
+  /**
+   * @deprecated Use {@link #publicGoodRootProvider()} instead.
+   */
+  @Deprecated
   public static final String PUBLIC_GOOD_ROOT_RESOURCE =
       "dev/sigstore/trustroot/tuf/sigstore-tuf-root/root.json";
+
+  /**
+   * @deprecated Use {@link #stagingRootProvider()} instead.
+   */
+  @Deprecated
   public static final String STAGING_ROOT_RESOURCE =
       "dev/sigstore/trustroot/tuf/tuf-root-staging/root.json";
 
@@ -63,6 +74,25 @@ public class SigstoreTufClient {
   SigstoreTufClient(Updater updater, Duration cacheValidity) {
     this.updater = updater;
     this.cacheValidity = cacheValidity;
+  }
+
+  public static RootProvider publicGoodRootProvider() {
+    return fromBundledResource("/" + PUBLIC_GOOD_ROOT_RESOURCE);
+  }
+
+  public static RootProvider stagingRootProvider() {
+    return fromBundledResource("/" + STAGING_ROOT_RESOURCE);
+  }
+
+  private static RootProvider fromBundledResource(String resourcePath) {
+    return () -> {
+      try (InputStream is = SigstoreTufClient.class.getResourceAsStream(resourcePath)) {
+        if (is == null) {
+          throw new IOException("Bundled TUF root resource not found: " + resourcePath);
+        }
+        return new String(is.readAllBytes(), StandardCharsets.UTF_8);
+      }
+    };
   }
 
   public static Builder builder() {
@@ -82,9 +112,7 @@ public class SigstoreTufClient {
         throw new IllegalStateException(
             "Using public good after configuring remoteMirror and trustedRoot");
       }
-      tufMirror(
-          URI.create("https://tuf-repo-cdn.sigstore.dev/"),
-          RootProvider.fromResource(PUBLIC_GOOD_ROOT_RESOURCE));
+      tufMirror(URI.create("https://tuf-repo-cdn.sigstore.dev/"), publicGoodRootProvider());
       return this;
     }
 
@@ -93,9 +121,7 @@ public class SigstoreTufClient {
         throw new IllegalStateException(
             "Using staging after configuring remoteMirror and trustedRoot");
       }
-      tufMirror(
-          URI.create("https://tuf-repo-cdn.sigstage.dev"),
-          RootProvider.fromResource(STAGING_ROOT_RESOURCE));
+      tufMirror(URI.create("https://tuf-repo-cdn.sigstage.dev"), stagingRootProvider());
       tufCacheLocation =
           Path.of(System.getProperty("user.home"))
               .resolve(".sigstore-java")

@@ -18,13 +18,29 @@ package dev.sigstore.sandbox.modular;
 import dev.sigstore.KeylessSigner;
 import dev.sigstore.common.json.GsonChecked;
 import dev.sigstore.http.HttpParams;
+import dev.sigstore.trustroot.tuf.SigstoreTufClient;
 import dev.sigstore.tuf.RootProvider;
+import java.io.IOException;
 
 public class Main {
-  public static void main(String[] args) {
+  public static void main(String[] args) throws IOException {
     System.out.println(KeylessSigner.class.getName());
     System.out.println(GsonChecked.class.getName());
     System.out.println(RootProvider.class.getName());
     System.out.println(HttpParams.class.getName());
+
+    Module sigstoreModule = SigstoreTufClient.class.getModule();
+    Module tufModule = RootProvider.class.getModule();
+    if (!"dev.sigstore".equals(sigstoreModule.getName())
+        || !"dev.sigstore.tuf".equals(tufModule.getName())) {
+      throw new AssertionError(
+          "Unexpected module names: " + sigstoreModule.getName() + ", " + tufModule.getName());
+    }
+
+    String prodRoot = SigstoreTufClient.publicGoodRootProvider().get();
+    String stagingRoot = SigstoreTufClient.stagingRootProvider().get();
+    if (prodRoot.isEmpty() || stagingRoot.isEmpty() || prodRoot.equals(stagingRoot)) {
+      throw new AssertionError("Bundled prod and staging roots must be non-empty and distinct");
+    }
   }
 }
