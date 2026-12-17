@@ -22,6 +22,7 @@ import dev.sigstore.proto.trustroot.v1.SigningConfig;
 import dev.sigstore.proto.trustroot.v1.TrustedRoot;
 import dev.sigstore.trustroot.SigstoreSigningConfig;
 import dev.sigstore.trustroot.SigstoreTrustedRoot;
+import dev.sigstore.tuf.RootProvider;
 import dev.sigstore.tuf.TargetStore;
 import dev.sigstore.tuf.Updater;
 import dev.sigstore.tuf.json.TufGsonSupplier;
@@ -29,6 +30,7 @@ import dev.sigstore.tuf.model.Root;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -183,6 +185,34 @@ class SigstoreTufClientTest {
     } finally {
       current.setContextClassLoader(original);
     }
+  }
+
+  @Test
+  public void testBuilder_tufCacheLocationPreservedRegardlessOfOrder() {
+    var stagingAfterCache =
+        SigstoreTufClient.builder().tufCacheLocation(localStorePath).useStagingInstance();
+    Assertions.assertEquals(localStorePath, stagingAfterCache.resolveTufCacheLocation());
+
+    var stagingBeforeCache =
+        SigstoreTufClient.builder().useStagingInstance().tufCacheLocation(localStorePath);
+    Assertions.assertEquals(localStorePath, stagingBeforeCache.resolveTufCacheLocation());
+
+    var prodAfterCache =
+        SigstoreTufClient.builder().tufCacheLocation(localStorePath).usePublicGoodInstance();
+    Assertions.assertEquals(localStorePath, prodAfterCache.resolveTufCacheLocation());
+
+    var defaultProd = SigstoreTufClient.builder().usePublicGoodInstance().resolveTufCacheLocation();
+    var defaultStaging = SigstoreTufClient.builder().useStagingInstance().resolveTufCacheLocation();
+    Assertions.assertNotEquals(defaultProd, defaultStaging);
+  }
+
+  @Test
+  public void testBuilder_customMirrorRequiresExplicitCacheLocation() throws Exception {
+    var builder =
+        SigstoreTufClient.builder()
+            .tufMirror(URI.create("https://example.com"), RootProvider.fromString("{}"));
+    Assertions.assertThrows(IllegalStateException.class, builder::build);
+    Assertions.assertNotNull(builder.tufCacheLocation(localStorePath).build());
   }
 
   private <T> void assertNonEmpty(List<T> list) {
