@@ -23,7 +23,6 @@ import dev.sigstore.VerificationOptions.CertificateMatcher;
 import dev.sigstore.bundle.Bundle;
 import dev.sigstore.strings.StringMatcher;
 import dev.sigstore.trustroot.tuf.SigstoreTufClient;
-import dev.sigstore.tuf.RootProvider;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
@@ -154,7 +153,7 @@ public class Verify implements Callable<Integer> {
               .usePublicGoodInstance()
               .tufMirror(
                   URI.create(target.publicGoodWithTufUrlOverride),
-                  RootProvider.fromResource(SigstoreTufClient.PUBLIC_GOOD_ROOT_RESOURCE));
+                  SigstoreTufClient.publicGoodRootProvider());
       verifier =
           KeylessVerifier.builder()
               .trustedRootProvider(TrustedRootProvider.from(tufClientBuilder))
@@ -165,7 +164,7 @@ public class Verify implements Callable<Integer> {
               .useStagingInstance()
               .tufMirror(
                   URI.create(target.stagingWithTufUrlOverride),
-                  RootProvider.fromResource(SigstoreTufClient.STAGING_ROOT_RESOURCE));
+                  SigstoreTufClient.stagingRootProvider());
       verifier =
           KeylessVerifier.builder()
               .trustedRootProvider(TrustedRootProvider.from(tufClientBuilder))

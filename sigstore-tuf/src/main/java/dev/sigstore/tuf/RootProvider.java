@@ -20,12 +20,25 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Objects;
 
 /** An interface for providing the tuf root to a client. */
 @FunctionalInterface
 public interface RootProvider {
   String get() throws IOException;
 
+  static RootProvider fromString(String rootJson) {
+    Objects.requireNonNull(rootJson, "rootJson must not be null");
+    return () -> rootJson;
+  }
+
+  /**
+   * @deprecated Relies on thread context classloader lookup, which is vulnerable to classpath
+   *     shadowing and cannot access JPMS-encapsulated resources across modules. Load the root
+   *     within the owning module and pass it to {@link #fromString(String)} or a custom {@link
+   *     RootProvider} instead.
+   */
+  @Deprecated
   static RootProvider fromResource(String resourceName) {
     return () -> Resources.toString(Resources.getResource(resourceName), StandardCharsets.UTF_8);
   }

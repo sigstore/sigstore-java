@@ -1,5 +1,5 @@
 plugins {
-    id("java")
+    id("application")
 }
 
 group = "com.example.sigstore-gradle-sandbox"
@@ -15,4 +15,13 @@ dependencies {
     implementation("dev.sigstore:sigstore-tuf")
     implementation("dev.sigstore:sigstore-http")
     implementation("dev.sigstore:sigstore-java")
+}
+
+application {
+    mainModule.set("dev.sigstore.sandbox.modular")
+    mainClass.set("dev.sigstore.sandbox.modular.Main")
+}
+
+tasks.named("check") {
+    dependsOn(tasks.named("run"))
 }
