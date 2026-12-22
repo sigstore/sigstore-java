@@ -17,6 +17,7 @@ package dev.sigstore;
 
 import com.google.api.client.util.Preconditions;
 import com.google.common.annotations.VisibleForTesting;
+import com.google.common.hash.HashCode;
 import dev.sigstore.VerificationOptions.CertificateMatcher;
 import dev.sigstore.VerificationOptions.UncheckedCertificateException;
 import dev.sigstore.bundle.Bundle;
@@ -61,10 +62,13 @@ import java.security.cert.CertificateNotYetValidException;
 import java.security.cert.X509Certificate;
 import java.security.spec.InvalidKeySpecException;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.Date;
+import java.util.EnumMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.stream.Collectors;
 import org.bouncycastle.util.encoders.DecoderException;
@@ -131,25 +135,20 @@ public class KeylessVerifier {
   private AlgorithmRegistry.HashAlgorithm findHashAlgorithm(Bundle bundle)
       throws KeylessVerificationException {
     try {
-      // special case hashedrekord:0.0.1 and dsse:0.0.1 which may contain legacy public key to hash
-      // algorithm mappings
+      // special case hashedrekord:0.0.1 which may contain legacy public key to hash algorithm
+      // mappings
       if (!bundle.getEntries().isEmpty()) {
         var rekorEntry = bundle.getEntries().get(0);
         var body = rekorEntry.getBodyDecoded();
-        if ("0.0.1".equals(body.getApiVersion())) {
-          if ("hashedrekord".equals(body.getKind())) {
-            var entry = RekorTypes.getHashedRekordV001(rekorEntry);
-            switch (entry.getData().getHash().getAlgorithm()) {
-              case SHA_256:
-                return AlgorithmRegistry.HashAlgorithm.SHA2_256;
-              case SHA_384:
-                return AlgorithmRegistry.HashAlgorithm.SHA2_384;
-              case SHA_512:
-                return AlgorithmRegistry.HashAlgorithm.SHA2_512;
-            }
-          } else if ("dsse".equals(body.getKind())) {
-            // dsse:0.0.1 is always sha256
-            return AlgorithmRegistry.HashAlgorithm.SHA2_256;
+        if ("0.0.1".equals(body.getApiVersion()) && "hashedrekord".equals(body.getKind())) {
+          var entry = RekorTypes.getHashedRekordV001(rekorEntry);
+          switch (entry.getData().getHash().getAlgorithm()) {
+            case SHA_256:
+              return AlgorithmRegistry.HashAlgorithm.SHA2_256;
+            case SHA_384:
+              return AlgorithmRegistry.HashAlgorithm.SHA2_384;
+            case SHA_512:
+              return AlgorithmRegistry.HashAlgorithm.SHA2_512;
           }
         }
       }
@@ -164,7 +163,8 @@ public class KeylessVerifier {
   /**
    * Verify that the inputs can attest to the validity of a signature over an artifact file using
    * sigstore's keyless infrastructure. If no exception is thrown, it should be assumed verification
-   * has passed.
+   * has passed. For DSSE bundles, the artifact is hashed using the supported digest algorithm(s)
+   * present in the in-toto statement subjects (SHA-256, SHA-384, or SHA-512).
    *
    * @param artifact the path to the artifact file to verify
    * @param bundle the sigstore signature bundle to verify
@@ -181,8 +181,9 @@ public class KeylessVerifier {
    * Verify that the inputs can attest to the validity of a signature using sigstore's keyless
    * infrastructure. If no exception is thrown, it should be assumed verification has passed.
    *
-   * @param artifactDigest the digest of the artifact that is being verified, this must match the
-   *     scheme used to sign the artifact
+   * @param artifactDigest the digest of the artifact that is being verified; for message signature
+   *     bundles this must match the signing hash algorithm, and for DSSE bundles this is matched
+   *     against in-toto statement subject digests (SHA-256, SHA-384, or SHA-512)
    * @param bundle the sigstore signature bundle to verify
    * @param options the keyless verification data and options
    * @throws KeylessVerificationException if the signing information could not be verified
@@ -234,21 +235,11 @@ public class KeylessVerifier {
     byte[] signature;
     if (bundle.getMessageSignature().isPresent()) { // hashedrekord
       var messageSignature = bundle.getMessageSignature().get();
-      checkMessageSignature(
-          messageSignature,
-          rekorEntry,
-          artifact.getDigest(hashAlgorithm).asBytes(),
-          hashAlgorithm,
-          leafCert);
+      checkMessageSignature(messageSignature, rekorEntry, artifact, hashAlgorithm, leafCert);
       signature = messageSignature.getSignature();
     } else { // dsse
       var dsseEnvelope = bundle.getDsseEnvelope().get();
-      checkDsseEnvelope(
-          rekorEntry,
-          dsseEnvelope,
-          artifact.getDigest(hashAlgorithm).asBytes(),
-          hashAlgorithm,
-          leafCert);
+      checkDsseEnvelope(rekorEntry, dsseEnvelope, artifact, hashAlgorithm, leafCert);
       signature = dsseEnvelope.getSignature();
     }
 
@@ -327,7 +318,7 @@ public class KeylessVerifier {
   private void checkMessageSignature(
       MessageSignature messageSignature,
       RekorEntry rekorEntry,
-      byte[] artifactDigest,
+      PathOrDigest artifact,
       AlgorithmRegistry.HashAlgorithm hashAlgorithm,
       X509Certificate leafCert)
       throws KeylessVerificationException {
@@ -343,12 +334,18 @@ public class KeylessVerifier {
                 + hashAlgorithm
                 + ")");
       }
-      var bundleDigest = messageDigest.getDigest();
-      if (!Arrays.equals(artifactDigest, bundleDigest)) {
+    }
+
+    var artifactDigest = artifact.getDigest(hashAlgorithm);
+    var artifactDigestBytes = artifactDigest.asBytes();
+
+    if (messageSignature.getMessageDigest().isPresent()) {
+      var bundleDigest = messageSignature.getMessageDigest().get().getDigest();
+      if (!Arrays.equals(artifactDigestBytes, bundleDigest)) {
         throw new KeylessVerificationException(
             "Provided artifact digest does not match digest used for verification"
                 + "\nprovided(hex) : "
-                + Hex.toHexString(artifactDigest)
+                + artifactDigest
                 + "\nverification(hex) : "
                 + Hex.toHexString(bundleDigest));
       }
@@ -358,7 +355,7 @@ public class KeylessVerifier {
     var signature = messageSignature.getSignature();
     try {
       if (!Verifiers.newVerifier(leafCert.getPublicKey(), hashAlgorithm)
-          .verifyDigest(artifactDigest, signature)) {
+          .verifyDigest(artifactDigestBytes, signature)) {
         throw new KeylessVerificationException("Artifact signature was not valid");
       }
     } catch (NoSuchAlgorithmException | InvalidKeyException e) {
@@ -386,7 +383,10 @@ public class KeylessVerifier {
         RekorTypes.getHashedRekordV001(rekorEntry);
         var calculatedHashedRekord =
             HashedRekordRequest.newHashedRekordRequest(
-                    artifactDigest, hashAlgorithm, Certificates.toPemBytes(leafCert), signature)
+                    artifactDigestBytes,
+                    hashAlgorithm,
+                    Certificates.toPemBytes(leafCert),
+                    signature)
                 .toJsonPayload();
         var body =
             new String(Base64.getDecoder().decode(rekorEntry.getBody()), StandardCharsets.UTF_8);
@@ -411,7 +411,7 @@ public class KeylessVerifier {
 
       checkHashedRekordV002HashAlgorithm(logEntrySpec, hashAlgorithm);
 
-      if (!Arrays.equals(logEntrySpec.getData().getDigest().toByteArray(), artifactDigest)) {
+      if (!Arrays.equals(logEntrySpec.getData().getDigest().toByteArray(), artifactDigestBytes)) {
         throw new KeylessVerificationException(
             "Artifact digest does not match digest in log entry spec");
       }
@@ -444,7 +444,7 @@ public class KeylessVerifier {
   private void checkDsseEnvelope(
       RekorEntry rekorEntry,
       DsseEnvelope dsseEnvelope,
-      byte[] artifactDigest,
+      PathOrDigest artifact,
       AlgorithmRegistry.HashAlgorithm hashAlgorithm,
       X509Certificate leafCert)
       throws KeylessVerificationException {
@@ -466,37 +466,7 @@ public class KeylessVerifier {
     }
 
     // find one hash in the subject list that matches the artifact hash
-    var hashName = hashAlgorithm.toLowercaseString();
-    var hashing = Hashers.from(hashAlgorithm);
-
-    if (payload.getSubject().stream()
-        .noneMatch(
-            subject -> {
-              if (subject.getDigest().containsKey(hashName)) {
-                try {
-                  var digestBytes = Hex.decodeStrict(subject.getDigest().get(hashName));
-                  return digestBytes.length == hashAlgorithm.getLength()
-                      && Arrays.equals(artifactDigest, digestBytes);
-                } catch (DecoderException de) {
-                  // ignore (assume false)
-                }
-              }
-              return false;
-            })) {
-      var providedHashes =
-          payload.getSubject().stream()
-              .map(s -> s.getDigest().getOrDefault(hashName, "no-" + hashName + "-hash"))
-              .collect(Collectors.joining(",", "[", "]"));
-
-      throw new KeylessVerificationException(
-          "Provided artifact digest does not match any subject "
-              + hashName
-              + " digests in DSSE payload"
-              + "\nprovided(hex) : "
-              + Hex.toHexString(artifactDigest)
-              + "\nverification  : "
-              + providedHashes);
-    }
+    checkDsseSubjectMatches(payload, artifact);
 
     // verify the dsse signature
     if (dsseEnvelope.getSignatures().size() != 1) {
@@ -504,9 +474,35 @@ public class KeylessVerifier {
           "DSSE envelope must have exactly 1 signature, but found: "
               + dsseEnvelope.getSignatures().size());
     }
+
+    RekorEntryBody entryBody = null;
+    if (rekorEntry != null) {
+      try {
+        entryBody = rekorEntry.getBodyDecoded();
+      } catch (JsonParseException ex) {
+        throw new KeylessVerificationException("Could not extract body from log entry");
+      }
+    }
+    boolean isDsseV001 =
+        entryBody != null
+            && "0.0.1".equals(entryBody.getApiVersion())
+            && "dsse".equals(entryBody.getKind());
     try {
-      if (!Verifiers.newVerifier(leafCert.getPublicKey(), hashAlgorithm)
-          .verify(dsseEnvelope.getPAE(), dsseEnvelope.getSignature())) {
+      byte[] pae = dsseEnvelope.getPAE();
+      byte[] dsseSignature = dsseEnvelope.getSignature();
+      var publicKey = leafCert.getPublicKey();
+      boolean verified = Verifiers.newVerifier(publicKey, hashAlgorithm).verify(pae, dsseSignature);
+      if (!verified
+          && isDsseV001
+          && hashAlgorithm != AlgorithmRegistry.HashAlgorithm.SHA2_256
+          && ("EC".equals(publicKey.getAlgorithm()) || "ECDSA".equals(publicKey.getAlgorithm()))) {
+        // Rekor v1 dsse:0.0.1 does not record the signature hash algorithm and older clients
+        // signed P-384/P-521 DSSE envelopes with SHA-256 (matching sigstore-go compat behavior).
+        verified =
+            Verifiers.newVerifier(publicKey, AlgorithmRegistry.HashAlgorithm.SHA2_256)
+                .verify(pae, dsseSignature);
+      }
+      if (!verified) {
         throw new KeylessVerificationException("DSSE signature was not valid");
       }
     } catch (NoSuchAlgorithmException | InvalidKeyException ex) {
@@ -517,19 +513,13 @@ public class KeylessVerifier {
 
     // No transparency-log entry (allowed via VerificationOptions): the payload subject digest and
     // DSSE signature have been verified above, and there is nothing to cross-check against.
-    if (rekorEntry == null) {
+    if (entryBody == null) {
       return;
     }
 
-    RekorEntryBody entryBody;
-    try {
-      entryBody = rekorEntry.getBodyDecoded();
-    } catch (JsonParseException ex) {
-      throw new KeylessVerificationException("Could not extract body from log entry");
-    }
     var kind = entryBody.getKind();
     var version = entryBody.getApiVersion();
-    if ("0.0.1".equals(version) && "dsse".equals(kind)) {
+    if (isDsseV001) {
       Dsse rekorDsse;
       try {
         rekorDsse = RekorTypes.getDsseV001(rekorEntry);
@@ -552,7 +542,10 @@ public class KeylessVerifier {
             "Could not decode hex artifact hash in hashedrekord", de);
       }
 
-      byte[] calculatedDigest = hashing.hashBytes(dsseEnvelope.getPayload()).asBytes();
+      byte[] calculatedDigest =
+          Hashers.from(AlgorithmRegistry.HashAlgorithm.SHA2_256)
+              .hashBytes(dsseEnvelope.getPayload())
+              .asBytes();
       if (!Arrays.equals(calculatedDigest, payloadDigest)) {
         throw new KeylessVerificationException(
             "Digest of DSSE payload in bundle does not match DSSE payload digest in log entry");
@@ -582,7 +575,8 @@ public class KeylessVerifier {
       checkHashedRekordV002HashAlgorithm(logEntrySpec, hashAlgorithm);
 
       // check if the digest over the dsse pae matches the digest in the transparency log entry
-      byte[] calculatedDigest = hashing.hashBytes(dsseEnvelope.getPAE()).asBytes();
+      byte[] calculatedDigest =
+          Hashers.from(hashAlgorithm).hashBytes(dsseEnvelope.getPAE()).asBytes();
       if (!Arrays.equals(logEntrySpec.getData().getDigest().toByteArray(), calculatedDigest)) {
         throw new KeylessVerificationException(
             "Digest of DSSE.pae in bundle does not match digest in log entry");
@@ -631,6 +625,45 @@ public class KeylessVerifier {
               + ") does not match expected hash algorithm ("
               + expectedHashAlgorithm
               + ")");
+    }
+  }
+
+  private static void checkDsseSubjectMatches(InTotoPayload payload, PathOrDigest artifact)
+      throws KeylessVerificationException {
+    Map<AlgorithmRegistry.HashAlgorithm, List<HashCode>> subjectDigests =
+        new EnumMap<>(AlgorithmRegistry.HashAlgorithm.class);
+    for (var subject : payload.getSubject()) {
+      var digests = subject.getDigest();
+      for (var algorithm : AlgorithmRegistry.DSSE_SUBJECT_ALGORITHMS) {
+        String hexDigest = digests.get(algorithm.toLowercaseString());
+        if (hexDigest != null) {
+          try {
+            var digestBytes = Hex.decodeStrict(hexDigest);
+            if (digestBytes.length == algorithm.getLength()) {
+              subjectDigests
+                  .computeIfAbsent(algorithm, k -> new ArrayList<>())
+                  .add(HashCode.fromBytes(digestBytes));
+            }
+          } catch (DecoderException de) {
+            // ignore (assume false)
+          }
+        }
+      }
+    }
+
+    boolean matched;
+    if (artifact.isPath()) {
+      matched =
+          !subjectDigests.isEmpty()
+              && artifact.getDigests(subjectDigests.keySet()).entrySet().stream()
+                  .anyMatch(entry -> subjectDigests.get(entry.getKey()).contains(entry.getValue()));
+    } else {
+      var artifactDigest = artifact.getDigest();
+      matched =
+          subjectDigests.values().stream().anyMatch(digests -> digests.contains(artifactDigest));
+    }
+    if (!matched) {
+      throw new KeylessVerificationException("No matching subject found in DSSE payload");
     }
   }
 }

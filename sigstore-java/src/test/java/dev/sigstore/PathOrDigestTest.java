@@ -26,12 +26,17 @@ import java.nio.file.Files;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 
 public class PathOrDigestTest {
@@ -147,5 +152,104 @@ public class PathOrDigestTest {
           Hashers.from(HashAlgorithm.SHA2_256).hashBytes(content),
           artifact.getDigest(HashAlgorithm.SHA2_256));
     }
+  }
+
+  @Test
+  public void testIsPathAndModeGuards(@TempDir Path tempDir) throws Exception {
+    Path file = tempDir.resolve("artifact.txt");
+    Files.writeString(file, "hello");
+    var pathArtifact = PathOrDigest.from(file);
+    Assertions.assertTrue(pathArtifact.isPath());
+    Assertions.assertThrows(IllegalStateException.class, pathArtifact::getDigest);
+
+    byte[] raw = Hashers.from(HashAlgorithm.SHA2_256).hashBytes(new byte[] {1, 2, 3}).asBytes();
+    var digestArtifact = PathOrDigest.from(raw);
+    Assertions.assertFalse(digestArtifact.isPath());
+    Assertions.assertEquals(HashCode.fromBytes(raw), digestArtifact.getDigest());
+    Assertions.assertThrows(
+        IllegalStateException.class,
+        () -> digestArtifact.getDigests(Set.of(HashAlgorithm.SHA2_256)));
+  }
+
+  @Test
+  public void testGetDigests_multiAlgorithm(@TempDir Path tempDir) throws Exception {
+    byte[] content = "multi-algorithm hashing\n".getBytes(StandardCharsets.UTF_8);
+    Path file = tempDir.resolve("artifact.txt");
+    Files.write(file, content);
+
+    var digests =
+        PathOrDigest.from(file)
+            .getDigests(
+                Set.of(HashAlgorithm.SHA2_256, HashAlgorithm.SHA2_384, HashAlgorithm.SHA2_512));
+    Assertions.assertEquals(
+        Map.of(
+            HashAlgorithm.SHA2_256, Hashers.from(HashAlgorithm.SHA2_256).hashBytes(content),
+            HashAlgorithm.SHA2_384, Hashers.from(HashAlgorithm.SHA2_384).hashBytes(content),
+            HashAlgorithm.SHA2_512, Hashers.from(HashAlgorithm.SHA2_512).hashBytes(content)),
+        digests);
+  }
+
+  @Test
+  @Timeout(value = 30, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+  public void testGetDigests_emptySetDoesNotReadFile(@TempDir Path tempDir) throws Exception {
+    Path fifo = createFifo(tempDir.resolve("unread.fifo"));
+    Assertions.assertEquals(Map.of(), PathOrDigest.from(fifo).getDigests(Set.of()));
+  }
+
+  @Test
+  @Timeout(value = 30, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+  public void testGetDigests_singlePassFifo(@TempDir Path tempDir) throws Exception {
+    Path fifo = createFifo(tempDir.resolve("artifact.fifo"));
+    byte[] content = "single-pass fifo multi-algorithm\n".getBytes(StandardCharsets.UTF_8);
+
+    var executor =
+        Executors.newSingleThreadExecutor(
+            r -> {
+              Thread t = new Thread(r, "fifo-writer");
+              t.setDaemon(true);
+              return t;
+            });
+    var writerStarting = new CountDownLatch(1);
+    var writer =
+        executor.submit(
+            () -> {
+              writerStarting.countDown();
+              Files.write(fifo, content);
+              return null;
+            });
+    try {
+      Assertions.assertTrue(writerStarting.await(5, TimeUnit.SECONDS));
+      var digests =
+          PathOrDigest.from(fifo)
+              .getDigests(
+                  Set.of(HashAlgorithm.SHA2_256, HashAlgorithm.SHA2_384, HashAlgorithm.SHA2_512));
+      writer.get(5, TimeUnit.SECONDS);
+      Assertions.assertEquals(
+          Map.of(
+              HashAlgorithm.SHA2_256, Hashers.from(HashAlgorithm.SHA2_256).hashBytes(content),
+              HashAlgorithm.SHA2_384, Hashers.from(HashAlgorithm.SHA2_384).hashBytes(content),
+              HashAlgorithm.SHA2_512, Hashers.from(HashAlgorithm.SHA2_512).hashBytes(content)),
+          digests);
+    } finally {
+      if (!writer.isDone()) {
+        try (var ignored = Files.newInputStream(fifo)) {
+          // Unblock writer if hashing failed before opening the FIFO.
+        } catch (IOException ignored) {
+          // best-effort cleanup
+        }
+      }
+      writer.cancel(true);
+      executor.shutdownNow();
+    }
+  }
+
+  private static Path createFifo(Path fifo) throws InterruptedException {
+    try {
+      int rc = new ProcessBuilder("mkfifo", fifo.toString()).start().waitFor();
+      Assumptions.assumeTrue(rc == 0, "mkfifo failed with exit code " + rc);
+    } catch (IOException ex) {
+      Assumptions.abort("mkfifo not available: " + ex.getMessage());
+    }
+    return fifo;
   }
 }

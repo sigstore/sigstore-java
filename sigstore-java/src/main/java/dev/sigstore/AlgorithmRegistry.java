@@ -23,10 +23,14 @@ import java.security.spec.ECFieldFp;
 import java.security.spec.ECParameterSpec;
 import java.security.spec.ECPoint;
 import java.security.spec.EllipticCurve;
+import java.util.List;
 import java.util.Map;
 import org.bouncycastle.asn1.sec.SECNamedCurves;
 
 public class AlgorithmRegistry {
+
+  static final List<HashAlgorithm> DSSE_SUBJECT_ALGORITHMS =
+      List.of(HashAlgorithm.SHA2_256, HashAlgorithm.SHA2_384, HashAlgorithm.SHA2_512);
 
   // Curve domain parameters keyed by order to match NIST curves without accepting forged curves
   // that happen to share an order.
