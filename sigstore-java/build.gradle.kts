@@ -19,7 +19,7 @@ tasks.jar {
 dependencies {
     api(project(":sigstore-common"))
     api(project(":sigstore-http"))
-    api(project(":sigstore-tuf"))
+    implementation(project(":sigstore-tuf"))
 
     compileOnly("org.immutables:gson:2.12.3")
     compileOnly("org.immutables:value-annotations:2.12.3")
