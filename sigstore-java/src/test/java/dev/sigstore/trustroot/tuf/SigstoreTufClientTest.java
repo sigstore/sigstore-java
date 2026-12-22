@@ -24,12 +24,15 @@ import dev.sigstore.trustroot.SigstoreSigningConfig;
 import dev.sigstore.trustroot.SigstoreTrustedRoot;
 import dev.sigstore.tuf.TargetStore;
 import dev.sigstore.tuf.Updater;
+import dev.sigstore.tuf.json.TufGsonSupplier;
+import dev.sigstore.tuf.model.Root;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.Collections;
 import java.util.List;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
@@ -147,6 +150,39 @@ class SigstoreTufClientTest {
     Mockito.when(mockUpdater.getTargetStore()).thenReturn(mockTargetStore);
 
     return mockUpdater;
+  }
+
+  @Test
+  public void testBundledRoots_validAndDistinct() throws Exception {
+    String prodJson = SigstoreTufClient.publicGoodRootProvider().get();
+    String stagingJson = SigstoreTufClient.stagingRootProvider().get();
+
+    Assertions.assertFalse(prodJson.isEmpty());
+    Assertions.assertFalse(stagingJson.isEmpty());
+    Assertions.assertNotEquals(prodJson, stagingJson);
+
+    Root prodRoot = TufGsonSupplier.TUF_GSON.get().fromJson(prodJson, Root.class);
+    Root stagingRoot = TufGsonSupplier.TUF_GSON.get().fromJson(stagingJson, Root.class);
+    Assertions.assertEquals("root", prodRoot.getSignedMeta().getType());
+    Assertions.assertEquals("root", stagingRoot.getSignedMeta().getType());
+    Assertions.assertTrue(
+        Collections.disjoint(
+            prodRoot.getSignedMeta().getKeys().keySet(),
+            stagingRoot.getSignedMeta().getKeys().keySet()),
+        "Prod and staging TUF root key sets should be disjoint");
+  }
+
+  @Test
+  public void testBundledRoots_loadWithoutContextClassLoader() throws Exception {
+    Thread current = Thread.currentThread();
+    ClassLoader original = current.getContextClassLoader();
+    try {
+      current.setContextClassLoader(null);
+      Assertions.assertFalse(SigstoreTufClient.publicGoodRootProvider().get().isEmpty());
+      Assertions.assertFalse(SigstoreTufClient.stagingRootProvider().get().isEmpty());
+    } finally {
+      current.setContextClassLoader(original);
+    }
   }
 
   private <T> void assertNonEmpty(List<T> list) {

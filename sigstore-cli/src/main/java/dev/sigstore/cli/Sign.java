@@ -22,7 +22,6 @@ import dev.sigstore.bundle.Bundle;
 import dev.sigstore.oidc.client.OidcClients;
 import dev.sigstore.oidc.client.TokenStringOidcClient;
 import dev.sigstore.trustroot.tuf.SigstoreTufClient;
-import dev.sigstore.tuf.RootProvider;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -130,7 +129,7 @@ public class Sign implements Callable<Integer> {
               .usePublicGoodInstance()
               .tufMirror(
                   URI.create(target.publicGoodWithTufUrlOverride),
-                  RootProvider.fromResource(SigstoreTufClient.PUBLIC_GOOD_ROOT_RESOURCE));
+                  SigstoreTufClient.publicGoodRootProvider());
       signerBuilder =
           KeylessSigner.builder()
               .sigstorePublicDefaults()
@@ -142,7 +141,7 @@ public class Sign implements Callable<Integer> {
               .useStagingInstance()
               .tufMirror(
                   URI.create(target.stagingWithTufUrlOverride),
-                  RootProvider.fromResource(SigstoreTufClient.STAGING_ROOT_RESOURCE));
+                  SigstoreTufClient.stagingRootProvider());
       signerBuilder =
           KeylessSigner.builder()
               .sigstoreStagingDefaults()
