@@ -18,23 +18,29 @@ package dev.sigstore.tuf.encryption;
 import com.google.common.io.Resources;
 import dev.sigstore.tuf.model.ImmutableKey;
 import dev.sigstore.tuf.model.Key;
+import java.io.StringReader;
 import java.io.StringWriter;
 import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
 import java.security.InvalidKeyException;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
+import java.security.MessageDigest;
+import java.security.Security;
 import java.security.Signature;
 import java.security.interfaces.ECPublicKey;
 import java.security.interfaces.RSAPublicKey;
 import java.security.spec.ECGenParameterSpec;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import org.bouncycastle.asn1.ASN1Encodable;
 import org.bouncycastle.asn1.ASN1ObjectIdentifier;
 import org.bouncycastle.asn1.DERBitString;
 import org.bouncycastle.asn1.DERNull;
+import org.bouncycastle.asn1.DEROctetString;
 import org.bouncycastle.asn1.DERSequence;
+import org.bouncycastle.asn1.nist.NISTObjectIdentifiers;
 import org.bouncycastle.asn1.pkcs.PKCSObjectIdentifiers;
 import org.bouncycastle.asn1.sec.SECObjectIdentifiers;
 import org.bouncycastle.asn1.x509.AlgorithmIdentifier;
@@ -43,6 +49,8 @@ import org.bouncycastle.asn1.x9.X962Parameters;
 import org.bouncycastle.asn1.x9.X9ObjectIdentifiers;
 import org.bouncycastle.crypto.ec.CustomNamedCurves;
 import org.bouncycastle.jce.ECNamedCurveTable;
+import org.bouncycastle.jce.provider.BouncyCastleProvider;
+import org.bouncycastle.openssl.PEMParser;
 import org.bouncycastle.openssl.jcajce.JcaPEMWriter;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
@@ -53,6 +61,7 @@ public class VerifiersTest {
 
   static final String RSA_PUB_PATH = "dev/sigstore/samples/keys/test-rsa.pub";
   static final String EC_PUB_PATH = "dev/sigstore/samples/keys/test-ec.pub";
+  static final String MLDSA_PUB_PATH = "dev/sigstore/samples/keys/test-mldsa.pub";
   private static final String ED25519_PUB_HEX =
       "2d7218ce609f85de4b0d29d9e679cfd73e96756652f7069a0cf00acb752e5d3c";
 
@@ -321,6 +330,95 @@ public class VerifiersTest {
     Assertions.assertThrows(InvalidKeyException.class, () -> Verifiers.newVerifier(key));
   }
 
+  @Test
+  public void newVerifierMlDsa() throws Exception {
+    var key = tufKey("ml-dsa", "ml-dsa-44/1", readResource(MLDSA_PUB_PATH));
+    Assertions.assertTrue(Verifiers.newVerifier(key) instanceof MlDsaVerifier);
+  }
+
+  @ParameterizedTest
+  @CsvSource({
+    "ML-DSA-44, ml-dsa-44/1",
+    "ML-DSA-65, ml-dsa-65/1",
+    "ML-DSA-87, ml-dsa-87/1",
+  })
+  public void newVerifierMlDsa_verifyAndRejectWrongPayload(String algorithm, String scheme)
+      throws Exception {
+    Security.addProvider(new BouncyCastleProvider());
+    var keyPair = KeyPairGenerator.getInstance(algorithm, "BC").generateKeyPair();
+    var verifier = Verifiers.newVerifier(tufKey("ml-dsa", scheme, toPem(keyPair.getPublic())));
+    Assertions.assertTrue(verifier instanceof MlDsaVerifier);
+
+    byte[] payload = "ml-dsa-test-payload".getBytes(StandardCharsets.UTF_8);
+    var signer = Signature.getInstance("ML-DSA", "BC");
+    signer.initSign(keyPair.getPrivate());
+    signer.update(new byte[] {0x74, 0x75, 0x66, 0x01});
+    signer.update(MessageDigest.getInstance("SHA-512").digest(payload));
+    byte[] signature = signer.sign();
+    byte[] wrongPayload = "wrong-payload".getBytes(StandardCharsets.UTF_8);
+    Assertions.assertTrue(verifier.verify(payload, signature));
+    Assertions.assertFalse(verifier.verify(wrongPayload, signature));
+  }
+
+  @Test
+  public void newVerifierMlDsa_unsupportedScheme() throws Exception {
+    var key = tufKey("ml-dsa", "ml-dsa-44/2", readResource(MLDSA_PUB_PATH));
+    Assertions.assertThrows(InvalidKeyException.class, () -> Verifiers.newVerifier(key));
+  }
+
+  @Test
+  public void newVerifierMlDsa_mismatchedScheme() throws Exception {
+    var key = tufKey("ml-dsa", "ml-dsa-65/1", readResource(MLDSA_PUB_PATH));
+    Assertions.assertThrows(InvalidKeyException.class, () -> Verifiers.newVerifier(key));
+  }
+
+  @Test
+  public void newVerifierMlDsa_nonAbsentAlgorithmParametersRejected() throws Exception {
+    var spki =
+        new SubjectPublicKeyInfo(
+            new AlgorithmIdentifier(NISTObjectIdentifiers.id_ml_dsa_44, DERNull.INSTANCE),
+            readMlDsaRawPublicKey());
+    var key = tufKey("ml-dsa", "ml-dsa-44/1", toPem(spki));
+    var ex = Assertions.assertThrows(InvalidKeyException.class, () -> Verifiers.newVerifier(key));
+    Assertions.assertEquals(
+        "ML-DSA public key AlgorithmIdentifier parameters must be absent", ex.getMessage());
+  }
+
+  @Test
+  public void newVerifierMlDsa_asn1WrappedOrWrongLengthKeyRejected() throws Exception {
+    var mlDsaAlg = new AlgorithmIdentifier(NISTObjectIdentifiers.id_ml_dsa_44);
+    byte[] rawKey = readMlDsaRawPublicKey();
+    var rho = new DEROctetString(Arrays.copyOfRange(rawKey, 0, 32));
+    var t1 = new DEROctetString(Arrays.copyOfRange(rawKey, 32, rawKey.length));
+    var shortField = new DEROctetString(new byte[] {0x01});
+
+    List<byte[]> badKeys =
+        List.of(
+            new DEROctetString(rawKey).getEncoded(),
+            new DERSequence(new ASN1Encodable[] {rho, t1}).getEncoded(),
+            new DERSequence(new ASN1Encodable[] {shortField, shortField}).getEncoded(),
+            Arrays.copyOf(rawKey, rawKey.length - 1),
+            Arrays.copyOf(rawKey, rawKey.length + 1));
+
+    for (byte[] badKey : badKeys) {
+      var key = tufKey("ml-dsa", "ml-dsa-44/1", toPem(new SubjectPublicKeyInfo(mlDsaAlg, badKey)));
+      Assertions.assertThrows(InvalidKeyException.class, () -> Verifiers.newVerifier(key));
+    }
+  }
+
+  @Test
+  public void newVerifierMlDsa_mismatchedPemKey() throws Exception {
+    var hashMlDsaSpki =
+        new SubjectPublicKeyInfo(
+            new AlgorithmIdentifier(NISTObjectIdentifiers.id_hash_ml_dsa_44_with_sha512),
+            readMlDsaRawPublicKey());
+    for (String pem :
+        List.of(readResource(EC_PUB_PATH), readResource(RSA_PUB_PATH), toPem(hashMlDsaSpki))) {
+      var key = tufKey("ml-dsa", "ml-dsa-44/1", pem);
+      Assertions.assertThrows(InvalidKeyException.class, () -> Verifiers.newVerifier(key));
+    }
+  }
+
   private static Key tufKey(String keyType, String scheme, String publicKey) {
     return ImmutableKey.builder()
         .keyType(keyType)
@@ -331,6 +429,12 @@ public class VerifiersTest {
 
   private static String readResource(String path) throws Exception {
     return Resources.toString(Resources.getResource(path), StandardCharsets.UTF_8);
+  }
+
+  private static byte[] readMlDsaRawPublicKey() throws Exception {
+    try (var pemParser = new PEMParser(new StringReader(readResource(MLDSA_PUB_PATH)))) {
+      return ((SubjectPublicKeyInfo) pemParser.readObject()).getPublicKeyData().getOctets();
+    }
   }
 
   private static KeyPair generateEcKeyPair(String curveName) throws Exception {
