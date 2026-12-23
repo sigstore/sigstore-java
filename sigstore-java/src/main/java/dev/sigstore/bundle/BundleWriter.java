@@ -158,13 +158,11 @@ class BundleWriter {
               .setIntegratedTime(entry.getIntegratedTime())
               .setCanonicalizedBody(
                   ByteString.copyFrom(Base64.getDecoder().decode(entry.getBody())));
-      if (entry.getVerification().getSignedEntryTimestamp() != null) {
+      var set = entry.getVerification().getSignedEntryTimestamp();
+      if (set != null && !set.isEmpty()) {
         transparencyLogEntry.setInclusionPromise(
             InclusionPromise.newBuilder()
-                .setSignedEntryTimestamp(
-                    ByteString.copyFrom(
-                        Base64.getDecoder()
-                            .decode(entry.getVerification().getSignedEntryTimestamp()))));
+                .setSignedEntryTimestamp(ByteString.copyFrom(Base64.getDecoder().decode(set))));
       }
       addInclusionProof(transparencyLogEntry, entry);
       return transparencyLogEntry;
