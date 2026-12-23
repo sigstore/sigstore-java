@@ -72,8 +72,8 @@ public abstract class Bundle {
   @Value.Check
   protected void checkAtLeastOneTimestamp() {
     for (var entry : getEntries()) {
-      if (entry.getVerification().getSignedEntryTimestamp() != null
-          && entry.getIntegratedTime() > 0) {
+      var set = entry.getVerification().getSignedEntryTimestamp();
+      if (set != null && !set.isEmpty() && entry.getIntegratedTime() > 0) {
         return;
       }
     }
