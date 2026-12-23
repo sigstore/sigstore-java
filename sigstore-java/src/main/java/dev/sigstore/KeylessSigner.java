@@ -18,6 +18,7 @@ package dev.sigstore;
 import com.google.api.client.util.Preconditions;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
+import com.google.common.io.MoreFiles;
 import com.google.errorprone.annotations.CanIgnoreReturnValue;
 import com.google.errorprone.annotations.CheckReturnValue;
 import com.google.errorprone.annotations.concurrent.GuardedBy;
@@ -656,12 +657,12 @@ public class KeylessSigner implements AutoCloseable {
     }
     var digests = new ArrayList<byte[]>(artifacts.size());
     for (var artifact : artifacts) {
-      var artifactByteSource = com.google.common.io.Files.asByteSource(artifact.toFile());
+      var artifactByteSource = MoreFiles.asByteSource(artifact);
       var hashFunction = Hashers.from(signingAlgorithm);
       try {
         digests.add(artifactByteSource.hash(hashFunction).asBytes());
       } catch (IOException ex) {
-        throw new KeylessSignerException("Failed to hash artifact " + artifact);
+        throw new KeylessSignerException("Failed to hash artifact " + artifact, ex);
       }
     }
     var signingResult = sign(digests);
