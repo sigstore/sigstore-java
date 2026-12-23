@@ -56,6 +56,7 @@ import dev.sigstore.trustroot.ImmutableSigstoreTrustedRoot;
 import dev.sigstore.trustroot.ImmutableSubject;
 import dev.sigstore.trustroot.ImmutableTransparencyLog;
 import dev.sigstore.trustroot.ImmutableValidFor;
+import dev.sigstore.trustroot.SigstoreTrustedRoot;
 import java.io.IOException;
 import java.io.StringReader;
 import java.math.BigInteger;
@@ -73,10 +74,12 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.Arrays;
 import java.util.Base64;
+import java.util.Collections;
 import java.util.Date;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.function.Function;
 import java.util.stream.Stream;
 import org.bouncycastle.asn1.ASN1ObjectIdentifier;
 import org.bouncycastle.asn1.DERUTF8String;
@@ -163,6 +166,36 @@ public class KeylessVerifierTest {
   }
 
   @Test
+  public void testVerify_emptySet_rekorV1() throws Exception {
+    var baseBundle =
+        Bundle.from(
+            new StringReader(
+                Resources.toString(
+                    Resources.getResource(
+                        "dev/sigstore/samples/bundles/bundle-with-timestamp.sigstore"),
+                    StandardCharsets.UTF_8)));
+    var baseEntry = baseBundle.getEntries().get(0);
+    var entryWithEmptySet =
+        ImmutableRekorEntry.builder()
+            .from(baseEntry)
+            .integratedTime(1L)
+            .verification(
+                ImmutableVerification.builder()
+                    .from(baseEntry.getVerification())
+                    .signedEntryTimestamp("")
+                    .build())
+            .build();
+    var bundle =
+        ImmutableBundle.builder().from(baseBundle).entries(List.of(entryWithEmptySet)).build();
+    var artifact = Resources.getResource("dev/sigstore/samples/bundles/artifact.txt").getPath();
+
+    // Empty SET must be ignored rather than trusting the unauthenticated integratedTime(1L);
+    // verification still succeeds via the RFC 3161 timestamp.
+    Assertions.assertDoesNotThrow(
+        () -> stagingVerifier.verify(Path.of(artifact), bundle, VerificationOptions.empty()));
+  }
+
+  @Test
   public void testVerify_mismatchedArtifactHash_rekorV1() throws Exception {
     // a bundle file that uses the tlog entry from another artifact signed with the same
     // certificate. The Bundle is fully valid except that the artifact hash doesn't match
@@ -191,164 +224,76 @@ public class KeylessVerifierTest {
 
   @Test
   public void testVerify_mismatchedArtifactHash_rekorV2() throws Exception {
-    var originalBundleFile =
-        Resources.toString(
-            Resources.getResource(
-                "dev/sigstore/samples/bundles/bundle-with-rekor-v2-entry.sigstore"),
-            StandardCharsets.UTF_8);
-
     String originalDigestB64 = "oM/HEnHW4njlfNMy/5V8P3BD/do1TEy7GQow1W76Ab8=";
     String badDigestB64 = "vJJGvv+yDcttb1uHjdvLVmnqDFTtvi/v/3Pvz4Lso0M=";
 
-    var bundle = Bundle.from(new StringReader(originalBundleFile));
-    var canonicalizedBodyB64 = bundle.getEntries().get(0).getBody();
-    var decodedJson =
-        new String(
-            java.util.Base64.getDecoder().decode(canonicalizedBodyB64), StandardCharsets.UTF_8);
-
-    var modifiedJson = decodedJson.replace(originalDigestB64, badDigestB64);
-    var modifiedB64 =
-        java.util.Base64.getEncoder().encodeToString(modifiedJson.getBytes(StandardCharsets.UTF_8));
-    var modifiedBundleFile = originalBundleFile.replace(canonicalizedBodyB64, modifiedB64);
-
-    var artifact = Resources.getResource("dev/sigstore/samples/bundles/artifact.txt").getPath();
-    var verifier = stagingVerifier;
-
     var thrown =
-        Assertions.assertThrows(
-            KeylessVerificationException.class,
-            () ->
-                verifier.verify(
-                    Path.of(artifact),
-                    Bundle.from(new StringReader(modifiedBundleFile)),
-                    VerificationOptions.empty()));
+        verifyWithMutatedTlogBody(
+            "dev/sigstore/samples/bundles/bundle-with-rekor-v2-entry.sigstore",
+            "dev/sigstore/trustroot/staging_trusted_root.json",
+            body -> body.replace(originalDigestB64, badDigestB64));
     Assertions.assertEquals(
         "Artifact digest does not match digest in log entry spec", thrown.getMessage());
   }
 
   @Test
   public void testVerify_unsupportedDigestAlgorithm_rekorV2() throws Exception {
-    var originalBundleFile =
-        Resources.toString(
-            Resources.getResource(
-                "dev/sigstore/samples/bundles/bundle-with-rekor-v2-entry.sigstore"),
-            StandardCharsets.UTF_8);
-
-    var bundle = Bundle.from(new StringReader(originalBundleFile));
-    var canonicalizedBodyB64 = bundle.getEntries().get(0).getBody();
-    var decodedJson =
-        new String(
-            java.util.Base64.getDecoder().decode(canonicalizedBodyB64), StandardCharsets.UTF_8);
-
-    var root = JsonParser.parseString(decodedJson).getAsJsonObject();
-    root.getAsJsonObject("spec")
-        .getAsJsonObject("hashedRekordV002")
-        .getAsJsonObject("data")
-        .addProperty("algorithm", "SHA1");
-    var modifiedJson = root.toString();
-    var modifiedB64 =
-        java.util.Base64.getEncoder().encodeToString(modifiedJson.getBytes(StandardCharsets.UTF_8));
-    var modifiedBundleFile = originalBundleFile.replace(canonicalizedBodyB64, modifiedB64);
-
-    var artifact = Resources.getResource("dev/sigstore/samples/bundles/artifact.txt").getPath();
-    var verifier = stagingVerifier;
-
     var ex =
-        Assertions.assertThrows(
-            KeylessVerificationException.class,
-            () ->
-                verifier.verify(
-                    Path.of(artifact),
-                    Bundle.from(new StringReader(modifiedBundleFile)),
-                    VerificationOptions.empty()));
+        verifyWithMutatedTlogBody(
+            "dev/sigstore/samples/bundles/bundle-with-rekor-v2-entry.sigstore",
+            "dev/sigstore/trustroot/staging_trusted_root.json",
+            body -> {
+              var root = JsonParser.parseString(body).getAsJsonObject();
+              root.getAsJsonObject("spec")
+                  .getAsJsonObject("hashedRekordV002")
+                  .getAsJsonObject("data")
+                  .addProperty("algorithm", "SHA1");
+              return root.toString();
+            });
     MatcherAssert.assertThat(
         ex.getMessage(), CoreMatchers.startsWith("Unsupported digest algorithm in log entry"));
   }
 
   @Test
   public void testVerify_mismatchedSignature_rekorV2() throws Exception {
-    var originalBundleFile =
-        Resources.toString(
-            Resources.getResource(
-                "dev/sigstore/samples/bundles/bundle-with-rekor-v2-entry.sigstore"),
-            StandardCharsets.UTF_8);
-
-    var bundle = Bundle.from(new StringReader(originalBundleFile));
-    var canonicalizedBodyB64 = bundle.getEntries().get(0).getBody();
-    var decodedJson =
-        new String(
-            java.util.Base64.getDecoder().decode(canonicalizedBodyB64), StandardCharsets.UTF_8);
-
     String badSignatureB64 =
         "MEUCIQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACIgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
 
-    var root = JsonParser.parseString(decodedJson).getAsJsonObject();
-    root.getAsJsonObject("spec")
-        .getAsJsonObject("hashedRekordV002")
-        .getAsJsonObject("signature")
-        .addProperty("content", badSignatureB64);
-    var modifiedJson = root.toString();
-
-    var modifiedB64 =
-        java.util.Base64.getEncoder().encodeToString(modifiedJson.getBytes(StandardCharsets.UTF_8));
-    var modifiedBundleFile = originalBundleFile.replace(canonicalizedBodyB64, modifiedB64);
-
-    var artifact = Resources.getResource("dev/sigstore/samples/bundles/artifact.txt").getPath();
-    var verifier = stagingVerifier;
-
     var thrown =
-        Assertions.assertThrows(
-            KeylessVerificationException.class,
-            () ->
-                verifier.verify(
-                    Path.of(artifact),
-                    Bundle.from(new StringReader(modifiedBundleFile)),
-                    VerificationOptions.empty()));
+        verifyWithMutatedTlogBody(
+            "dev/sigstore/samples/bundles/bundle-with-rekor-v2-entry.sigstore",
+            "dev/sigstore/trustroot/staging_trusted_root.json",
+            body -> {
+              var root = JsonParser.parseString(body).getAsJsonObject();
+              root.getAsJsonObject("spec")
+                  .getAsJsonObject("hashedRekordV002")
+                  .getAsJsonObject("signature")
+                  .addProperty("content", badSignatureB64);
+              return root.toString();
+            });
     Assertions.assertEquals(
         "Signature does not match signature in log entry spec", thrown.getMessage());
   }
 
   @Test
   public void testVerify_mismatchedCertificate_rekorV2() throws Exception {
-    var originalBundleFile =
-        Resources.toString(
-            Resources.getResource(
-                "dev/sigstore/samples/bundles/bundle-with-rekor-v2-entry.sigstore"),
-            StandardCharsets.UTF_8);
-
-    var bundle = Bundle.from(new StringReader(originalBundleFile));
-    var canonicalizedBodyB64 = bundle.getEntries().get(0).getBody();
-    var decodedJson =
-        new String(
-            java.util.Base64.getDecoder().decode(canonicalizedBodyB64), StandardCharsets.UTF_8);
-
     String badCertB64 =
         "MIICAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
 
-    var root = JsonParser.parseString(decodedJson).getAsJsonObject();
-    root.getAsJsonObject("spec")
-        .getAsJsonObject("hashedRekordV002")
-        .getAsJsonObject("signature")
-        .getAsJsonObject("verifier")
-        .getAsJsonObject("x509Certificate")
-        .addProperty("rawBytes", badCertB64);
-    var modifiedJson = root.toString();
-
-    var modifiedB64 =
-        java.util.Base64.getEncoder().encodeToString(modifiedJson.getBytes(StandardCharsets.UTF_8));
-    var modifiedBundleFile = originalBundleFile.replace(canonicalizedBodyB64, modifiedB64);
-
-    var artifact = Resources.getResource("dev/sigstore/samples/bundles/artifact.txt").getPath();
-    var verifier = stagingVerifier;
-
     var thrown =
-        Assertions.assertThrows(
-            KeylessVerificationException.class,
-            () ->
-                verifier.verify(
-                    Path.of(artifact),
-                    Bundle.from(new StringReader(modifiedBundleFile)),
-                    VerificationOptions.empty()));
+        verifyWithMutatedTlogBody(
+            "dev/sigstore/samples/bundles/bundle-with-rekor-v2-entry.sigstore",
+            "dev/sigstore/trustroot/staging_trusted_root.json",
+            body -> {
+              var root = JsonParser.parseString(body).getAsJsonObject();
+              root.getAsJsonObject("spec")
+                  .getAsJsonObject("hashedRekordV002")
+                  .getAsJsonObject("signature")
+                  .getAsJsonObject("verifier")
+                  .getAsJsonObject("x509Certificate")
+                  .addProperty("rawBytes", badCertB64);
+              return root.toString();
+            });
     Assertions.assertEquals(
         "Could not parse hashedrekord from log entry body", thrown.getMessage());
     Assertions.assertTrue(thrown.getCause() instanceof RekorTypeException);
@@ -576,35 +521,50 @@ public class KeylessVerifierTest {
 
   private static KeylessVerificationException verifyDsseWithVerifier(String verifierValue)
       throws Exception {
-    var originalBundleFile =
-        Resources.toString(
-            Resources.getResource("dev/sigstore/samples/bundles/bundle.dsse.sigstore"),
-            StandardCharsets.UTF_8);
+    return verifyWithMutatedTlogBody(
+        "dev/sigstore/samples/bundles/bundle.dsse.sigstore",
+        "dev/sigstore/trustroot/trusted_root.json",
+        body -> {
+          var root = JsonParser.parseString(body).getAsJsonObject();
+          var sig =
+              root.getAsJsonObject("spec").getAsJsonArray("signatures").get(0).getAsJsonObject();
+          if (verifierValue == null) {
+            sig.remove("verifier");
+          } else {
+            sig.addProperty("verifier", verifierValue);
+          }
+          return root.toString();
+        });
+  }
 
-    var bundle = Bundle.from(new StringReader(originalBundleFile));
-    var canonicalizedBodyB64 = bundle.getEntries().get(0).getBody();
-    var decodedJson =
-        new String(Base64.getDecoder().decode(canonicalizedBodyB64), StandardCharsets.UTF_8);
-
-    var root = JsonParser.parseString(decodedJson).getAsJsonObject();
-    var sig = root.getAsJsonObject("spec").getAsJsonArray("signatures").get(0).getAsJsonObject();
-    if (verifierValue == null) {
-      sig.remove("verifier");
-    } else {
-      sig.addProperty("verifier", verifierValue);
-    }
-    var modifiedB64 =
-        Base64.getEncoder().encodeToString(root.toString().getBytes(StandardCharsets.UTF_8));
-    var modifiedBundleFile = originalBundleFile.replace(canonicalizedBodyB64, modifiedB64);
+  @ParameterizedTest
+  @ValueSource(ints = {0, 2})
+  public void testVerify_dsseBundleInvalidSignatureCount(int signatureCount) throws Exception {
+    var baseBundle =
+        Bundle.from(
+            new StringReader(
+                Resources.toString(
+                    Resources.getResource("dev/sigstore/samples/bundles/bundle.dsse.sigstore"),
+                    StandardCharsets.UTF_8)));
+    var origEnvelope = baseBundle.getDsseEnvelope().orElseThrow();
+    var signatures = Collections.nCopies(signatureCount, origEnvelope.getSignatures().get(0));
+    var modifiedBundle =
+        ImmutableBundle.builder()
+            .from(baseBundle)
+            .dsseEnvelope(
+                ImmutableDsseEnvelope.builder().from(origEnvelope).signatures(signatures).build())
+            .build();
 
     var artifact = Resources.getResource("dev/sigstore/samples/bundles/artifact.txt").getPath();
-    return Assertions.assertThrows(
-        KeylessVerificationException.class,
-        () ->
-            publicVerifier.verify(
-                Path.of(artifact),
-                Bundle.from(new StringReader(modifiedBundleFile)),
-                VerificationOptions.empty()));
+    var ex =
+        Assertions.assertThrows(
+            KeylessVerificationException.class,
+            () ->
+                publicVerifier.verify(
+                    Path.of(artifact), modifiedBundle, VerificationOptions.empty()));
+    Assertions.assertEquals(
+        "DSSE envelope must have exactly 1 signature, but found: " + signatureCount,
+        ex.getMessage());
   }
 
   @Test
@@ -683,31 +643,11 @@ public class KeylessVerifierTest {
 
   @Test
   public void testVerify_unsupportedRekorVersion_rekorV2() throws Exception {
-    var bundleFile =
-        Files.readString(
-            Path.of(
-                Resources.getResource(
-                        "dev/sigstore/samples/bundles/bundle-with-rekor-v2-entry.sigstore")
-                    .toURI()));
-
-    var invalidBundleFile =
-        bundleFile
-            .replace("\"version\": \"0.0.2\"", "\"version\": \"0.0.3\"")
-            .replace(
-                "eyJhcGlWZXJzaW9uIjoiMC4wLjIi", // base64 of '{"apiVersion":"0.0.2"'
-                "eyJhcGlWZXJzaW9uIjoiMC4wLjMi"); // base64 of '{"apiVersion":"0.0.3"'
-
-    var artifact = Resources.getResource("dev/sigstore/samples/bundles/artifact.txt").getPath();
-    var verifier = stagingVerifier;
-
     var ex =
-        Assertions.assertThrows(
-            KeylessVerificationException.class,
-            () ->
-                verifier.verify(
-                    Path.of(artifact),
-                    Bundle.from(new StringReader(invalidBundleFile)),
-                    VerificationOptions.empty()));
+        verifyWithMutatedTlogBody(
+            "dev/sigstore/samples/bundles/bundle-with-rekor-v2-entry.sigstore",
+            "dev/sigstore/trustroot/staging_trusted_root.json",
+            body -> body.replace("\"apiVersion\":\"0.0.2\"", "\"apiVersion\":\"0.0.3\""));
     Assertions.assertEquals("Unsupported hashedrekord version: 0.0.3", ex.getMessage());
   }
 
@@ -1136,35 +1076,18 @@ public class KeylessVerifierTest {
 
   @Test
   public void testVerify_rekorV2_logEntryDigestAlgorithmMismatch() throws Exception {
-    var originalBundleFile =
-        Resources.toString(
-            Resources.getResource(
-                "dev/sigstore/samples/bundles/bundle-with-rekor-v2-entry.sigstore"),
-            StandardCharsets.UTF_8);
-
-    var bundle = Bundle.from(new StringReader(originalBundleFile));
-    var canonicalizedBodyB64 = bundle.getEntries().get(0).getBody();
-    var decodedJson =
-        new String(Base64.getDecoder().decode(canonicalizedBodyB64), StandardCharsets.UTF_8);
-
-    var root = JsonParser.parseString(decodedJson).getAsJsonObject();
-    root.getAsJsonObject("spec")
-        .getAsJsonObject("hashedRekordV002")
-        .getAsJsonObject("data")
-        .addProperty("algorithm", "SHA2_384");
-    var modifiedB64 =
-        Base64.getEncoder().encodeToString(root.toString().getBytes(StandardCharsets.UTF_8));
-    var modifiedBundleFile = originalBundleFile.replace(canonicalizedBodyB64, modifiedB64);
-
-    var artifact = Resources.getResource("dev/sigstore/samples/bundles/artifact.txt").getPath();
     var ex =
-        Assertions.assertThrows(
-            KeylessVerificationException.class,
-            () ->
-                stagingVerifier.verify(
-                    Path.of(artifact),
-                    Bundle.from(new StringReader(modifiedBundleFile)),
-                    VerificationOptions.empty()));
+        verifyWithMutatedTlogBody(
+            "dev/sigstore/samples/bundles/bundle-with-rekor-v2-entry.sigstore",
+            "dev/sigstore/trustroot/staging_trusted_root.json",
+            body -> {
+              var root = JsonParser.parseString(body).getAsJsonObject();
+              root.getAsJsonObject("spec")
+                  .getAsJsonObject("hashedRekordV002")
+                  .getAsJsonObject("data")
+                  .addProperty("algorithm", "SHA2_384");
+              return root.toString();
+            });
     Assertions.assertEquals(
         "Digest algorithm in log entry (SHA384) does not match expected hash algorithm (SHA256)",
         ex.getMessage());
@@ -1172,37 +1095,113 @@ public class KeylessVerifierTest {
 
   @Test
   public void testVerify_dsseRekorV2_logEntryDigestAlgorithmMismatch() throws Exception {
-    var originalBundleFile =
-        Resources.toString(
-            Resources.getResource("dev/sigstore/samples/bundles/bundle.dsse.rekor-v2.sigstore"),
-            StandardCharsets.UTF_8);
-
-    var bundle = Bundle.from(new StringReader(originalBundleFile));
-    var canonicalizedBodyB64 = bundle.getEntries().get(0).getBody();
-    var decodedJson =
-        new String(Base64.getDecoder().decode(canonicalizedBodyB64), StandardCharsets.UTF_8);
-
-    var root = JsonParser.parseString(decodedJson).getAsJsonObject();
-    root.getAsJsonObject("spec")
-        .getAsJsonObject("hashedRekordV002")
-        .getAsJsonObject("data")
-        .addProperty("algorithm", "SHA2_384");
-    var modifiedB64 =
-        Base64.getEncoder().encodeToString(root.toString().getBytes(StandardCharsets.UTF_8));
-    var modifiedBundleFile = originalBundleFile.replace(canonicalizedBodyB64, modifiedB64);
-
-    var artifact = Resources.getResource("dev/sigstore/samples/bundles/artifact.txt").getPath();
     var ex =
-        Assertions.assertThrows(
-            KeylessVerificationException.class,
-            () ->
-                publicVerifier.verify(
-                    Path.of(artifact),
-                    Bundle.from(new StringReader(modifiedBundleFile)),
-                    VerificationOptions.empty()));
+        verifyWithMutatedTlogBody(
+            "dev/sigstore/samples/bundles/bundle.dsse.rekor-v2.sigstore",
+            "dev/sigstore/trustroot/trusted_root.json",
+            body -> {
+              var root = JsonParser.parseString(body).getAsJsonObject();
+              root.getAsJsonObject("spec")
+                  .getAsJsonObject("hashedRekordV002")
+                  .getAsJsonObject("data")
+                  .addProperty("algorithm", "SHA2_384");
+              return root.toString();
+            });
     Assertions.assertEquals(
         "Digest algorithm in log entry (SHA384) does not match expected hash algorithm (SHA256)",
         ex.getMessage());
+  }
+
+  /**
+   * Mutates a bundle's transparency-log body and re-signs a 1-leaf Merkle tree + checkpoint (and
+   * SET if present) under an ephemeral tlog key on the trusted root so {@link
+   * dev.sigstore.rekor.client.RekorVerifier} passes and verification reaches body-consistency
+   * checks.
+   */
+  private static KeylessVerificationException verifyWithMutatedTlogBody(
+      String bundleResource, String trustedRootResource, Function<String, String> bodyMutator)
+      throws Exception {
+    var baseBundle =
+        Bundle.from(
+            new StringReader(
+                Resources.toString(Resources.getResource(bundleResource), StandardCharsets.UTF_8)));
+    var baseEntry = baseBundle.getEntries().get(0);
+    var decodedBody =
+        new String(Base64.getDecoder().decode(baseEntry.getBody()), StandardCharsets.UTF_8);
+    byte[] modifiedBody = bodyMutator.apply(decodedBody).getBytes(StandardCharsets.UTF_8);
+
+    var tlogSigner = Signers.from(AlgorithmRegistry.SigningAlgorithm.PKIX_ECDSA_P256_SHA_256);
+    byte[] spki = tlogSigner.getPublicKey().getEncoded();
+    byte[] keyId = Hashing.sha256().hashBytes(spki).asBytes();
+    byte[] leafHash =
+        Hashing.sha256().newHasher().putByte((byte) 0x00).putBytes(modifiedBody).hash().asBytes();
+
+    String origin = "rekor.test";
+    String signedHeader = origin + "\n1\n" + Base64.getEncoder().encodeToString(leafHash) + "\n";
+    byte[] checkpointSig = tlogSigner.sign(signedHeader.getBytes(StandardCharsets.UTF_8));
+    String checkpoint =
+        signedHeader
+            + "\n\u2014 "
+            + origin
+            + " "
+            + Base64.getEncoder()
+                .encodeToString(Bytes.concat(Arrays.copyOfRange(keyId, 0, 4), checkpointSig))
+            + "\n";
+
+    var inclusionProof =
+        ImmutableInclusionProof.builder()
+            .logIndex(0L)
+            .treeSize(1L)
+            .rootHash(Hex.toHexString(leafHash))
+            .checkpoint(checkpoint)
+            .build();
+    var entry =
+        ImmutableRekorEntry.builder()
+            .from(baseEntry)
+            .logID(Hex.toHexString(keyId))
+            .logIndex(0L)
+            .body(Base64.getEncoder().encodeToString(modifiedBody))
+            .verification(ImmutableVerification.builder().inclusionProof(inclusionProof).build())
+            .build();
+    var baseSet = baseEntry.getVerification().getSignedEntryTimestamp();
+    if (baseSet != null && !baseSet.isEmpty()) {
+      byte[] setSig = tlogSigner.sign(entry.getSignableContent());
+      entry =
+          ImmutableRekorEntry.builder()
+              .from(entry)
+              .verification(
+                  ImmutableVerification.builder()
+                      .inclusionProof(inclusionProof)
+                      .signedEntryTimestamp(Base64.getEncoder().encodeToString(setSig))
+                      .build())
+              .build();
+    }
+
+    var testTlog =
+        ImmutableTransparencyLog.builder()
+            .baseUrl(URI.create("https://" + origin))
+            .hashAlgorithm("SHA2_256")
+            .logId(ImmutableLogId.builder().keyId(keyId).build())
+            .publicKey(
+                ImmutablePublicKey.builder()
+                    .rawBytes(spki)
+                    .keyDetails("PKIX_ECDSA_P256_SHA_256")
+                    .validFor(ImmutableValidFor.builder().start(Instant.EPOCH).build())
+                    .build())
+            .build();
+    SigstoreTrustedRoot baseRoot;
+    try (var in = Resources.getResource(trustedRootResource).openStream()) {
+      baseRoot = SigstoreTrustedRoot.from(in);
+    }
+    var trustedRoot =
+        ImmutableSigstoreTrustedRoot.builder().from(baseRoot).tLogs(List.of(testTlog)).build();
+    var verifier = KeylessVerifier.builder().trustedRootProvider(() -> trustedRoot).build();
+    var bundle = ImmutableBundle.builder().from(baseBundle).entries(List.of(entry)).build();
+    var artifact = Resources.getResource("dev/sigstore/samples/bundles/artifact.txt").getPath();
+
+    return Assertions.assertThrows(
+        KeylessVerificationException.class,
+        () -> verifier.verify(Path.of(artifact), bundle, VerificationOptions.empty()));
   }
 
   @Test

@@ -202,21 +202,21 @@ public class KeylessVerifier {
           "Bundle must contain a message signature or DSSE envelope to verify");
     }
 
-    var signingCert = bundle.getCertPath();
-    var leafCert = Certificates.getLeaf(signingCert);
-
-    // a trusted CT log
-    try {
-      fulcioVerifier.verifySigningCertificate(signingCert, options.getCtLogOptions());
-    } catch (FulcioVerificationException | IOException ex) {
-      throw new KeylessVerificationException(
-          "Fulcio certificate was not valid: " + ex.getMessage(), ex);
+    byte[] signature;
+    if (bundle.getMessageSignature().isPresent()) {
+      signature = bundle.getMessageSignature().get().getSignature();
+    } else {
+      var dsseEnvelope = bundle.getDsseEnvelope().get();
+      if (dsseEnvelope.getSignatures().size() != 1) {
+        throw new KeylessVerificationException(
+            "DSSE envelope must have exactly 1 signature, but found: "
+                + dsseEnvelope.getSignatures().size());
+      }
+      signature = dsseEnvelope.getSignature();
     }
 
-    // verify the certificate identity if options are present
-    checkCertificateMatchers(leafCert, options.getCertificateMatchers());
-
-    var hashAlgorithm = findHashAlgorithm(bundle);
+    var signingCert = bundle.getCertPath();
+    var leafCert = Certificates.getLeaf(signingCert);
 
     // A transparency-log entry is required unless disabled (e.g. a private deployment that verifies
     // via a signed timestamp instead). We also refuse to ignore an entry that is present, so a
@@ -232,17 +232,6 @@ public class KeylessVerifier {
     }
     var rekorEntry = entries.isEmpty() ? null : entries.get(0);
 
-    byte[] signature;
-    if (bundle.getMessageSignature().isPresent()) { // hashedrekord
-      var messageSignature = bundle.getMessageSignature().get();
-      checkMessageSignature(messageSignature, rekorEntry, artifact, hashAlgorithm, leafCert);
-      signature = messageSignature.getSignature();
-    } else { // dsse
-      var dsseEnvelope = bundle.getDsseEnvelope().get();
-      checkDsseEnvelope(rekorEntry, dsseEnvelope, artifact, hashAlgorithm, leafCert);
-      signature = dsseEnvelope.getSignature();
-    }
-
     // A transparency-log entry that is present is always verified; opting in only relaxes the
     // requirement that one exists, never the verification of one that is provided.
     Instant entryTime = null;
@@ -254,10 +243,31 @@ public class KeylessVerifier {
       }
       // if entry was verified and has a SET, get time from it
       var set = rekorEntry.getVerification().getSignedEntryTimestamp();
-      entryTime = set != null ? rekorEntry.getIntegratedTimeInstant() : null;
+      entryTime = (set != null && !set.isEmpty()) ? rekorEntry.getIntegratedTimeInstant() : null;
     }
 
     verifyTimestamps(leafCert, bundle.getTimestamps(), entryTime, signature);
+
+    // a trusted CT log
+    try {
+      fulcioVerifier.verifySigningCertificate(signingCert, options.getCtLogOptions());
+    } catch (FulcioVerificationException | IOException ex) {
+      throw new KeylessVerificationException(
+          "Fulcio certificate was not valid: " + ex.getMessage(), ex);
+    }
+
+    // verify the certificate identity if options are present
+    checkCertificateMatchers(leafCert, options.getCertificateMatchers());
+
+    var hashAlgorithm = findHashAlgorithm(bundle);
+
+    if (bundle.getMessageSignature().isPresent()) { // hashedrekord
+      var messageSignature = bundle.getMessageSignature().get();
+      checkMessageSignature(messageSignature, rekorEntry, artifact, hashAlgorithm, leafCert);
+    } else { // dsse
+      var dsseEnvelope = bundle.getDsseEnvelope().get();
+      checkDsseEnvelope(rekorEntry, dsseEnvelope, artifact, hashAlgorithm, leafCert);
+    }
   }
 
   private void verifyTimestamps(
@@ -467,13 +477,6 @@ public class KeylessVerifier {
 
     // find one hash in the subject list that matches the artifact hash
     checkDsseSubjectMatches(payload, artifact);
-
-    // verify the dsse signature
-    if (dsseEnvelope.getSignatures().size() != 1) {
-      throw new KeylessVerificationException(
-          "DSSE envelope must have exactly 1 signature, but found: "
-              + dsseEnvelope.getSignatures().size());
-    }
 
     RekorEntryBody entryBody = null;
     if (rekorEntry != null) {
