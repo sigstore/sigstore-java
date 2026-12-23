@@ -41,7 +41,7 @@ abstract class SigstoreSignExtension @Inject constructor (private val project: P
     abstract val sigstoreJavaVersion : Property<String>
 
     init {
-        sigstoreJavaVersion.convention("2.5.0")
+        sigstoreJavaVersion.convention("3.0.0-rc1")
     }
 
     fun sign(publications: DomainObjectCollection<Publication>) {
