@@ -65,6 +65,9 @@ public class SigstoreTufClient {
   public static final String STAGING_ROOT_RESOURCE =
       "dev/sigstore/trustroot/tuf/tuf-root-staging/root.json";
 
+  private static final String V2_STAGING_ROOT_RESOURCE =
+      "dev/sigstore/trustroot/tuf/tuf-root-v2-staging/root.json";
+
   private final Updater updater;
   private Instant lastUpdate;
   private SigstoreTrustedRoot sigstoreTrustedRoot;
@@ -83,6 +86,10 @@ public class SigstoreTufClient {
 
   public static TufRootProvider stagingRootProvider() {
     return fromBundledResource("/" + STAGING_ROOT_RESOURCE);
+  }
+
+  public static TufRootProvider v2StagingRootProvider() {
+    return fromBundledResource("/" + V2_STAGING_ROOT_RESOURCE);
   }
 
   private static TufRootProvider fromBundledResource(String resourcePath) {
@@ -130,6 +137,21 @@ public class SigstoreTufClient {
               Path.of(System.getProperty("user.home"))
                   .resolve(".sigstore-java")
                   .resolve("staging")
+                  .resolve("root");
+      return this;
+    }
+
+    public Builder useV2StagingInstance() {
+      if (remoteMirror != null || trustedRoot != null) {
+        throw new IllegalStateException(
+            "Using v2 staging after configuring remoteMirror and trustedRoot");
+      }
+      tufMirror(URI.create("https://tuf.v2.sigstage.dev"), v2StagingRootProvider());
+      defaultTufCacheLocation =
+          () ->
+              Path.of(System.getProperty("user.home"))
+                  .resolve(".sigstore-java")
+                  .resolve("v2-staging")
                   .resolve("root");
       return this;
     }

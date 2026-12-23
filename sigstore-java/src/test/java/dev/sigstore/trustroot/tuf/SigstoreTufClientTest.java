@@ -89,6 +89,29 @@ class SigstoreTufClientTest {
     assertSigningConfigValid(client.getSigstoreSigningConfig());
   }
 
+  @Test
+  public void testUpdate_v2StagingHasTrustedRootJson() throws Exception {
+    var client =
+        SigstoreTufClient.builder().useV2StagingInstance().tufCacheLocation(localStorePath).build();
+    client.forceUpdate();
+
+    var trustedRoot = client.getSigstoreTrustedRoot();
+    Assertions.assertNotNull(trustedRoot);
+    assertNonEmpty(trustedRoot.getTLogs());
+  }
+
+  @Test
+  public void testUpdate_v2StagingHasSigningConfigV02() throws Exception {
+    var client =
+        SigstoreTufClient.builder().useV2StagingInstance().tufCacheLocation(localStorePath).build();
+    client.forceUpdate();
+
+    var signingConfig = client.getSigstoreSigningConfig();
+    Assertions.assertNotNull(signingConfig);
+    assertNonEmpty(signingConfig.getTLogs());
+    assertNonEmpty(signingConfig.getOidcProviders());
+  }
+
   private void assertTrustedRootValid(SigstoreTrustedRoot trustedRoot) {
     Assertions.assertNotNull(trustedRoot);
 
@@ -170,20 +193,36 @@ class SigstoreTufClientTest {
   public void testBundledRoots_validAndDistinct() throws Exception {
     String prodJson = SigstoreTufClient.publicGoodRootProvider().get();
     String stagingJson = SigstoreTufClient.stagingRootProvider().get();
+    String v2StagingJson = SigstoreTufClient.v2StagingRootProvider().get();
 
     Assertions.assertFalse(prodJson.isEmpty());
     Assertions.assertFalse(stagingJson.isEmpty());
+    Assertions.assertFalse(v2StagingJson.isEmpty());
     Assertions.assertNotEquals(prodJson, stagingJson);
+    Assertions.assertNotEquals(prodJson, v2StagingJson);
+    Assertions.assertNotEquals(stagingJson, v2StagingJson);
 
     Root prodRoot = TufGsonSupplier.TUF_GSON.get().fromJson(prodJson, Root.class);
     Root stagingRoot = TufGsonSupplier.TUF_GSON.get().fromJson(stagingJson, Root.class);
+    Root v2StagingRoot = TufGsonSupplier.TUF_GSON.get().fromJson(v2StagingJson, Root.class);
     Assertions.assertEquals("root", prodRoot.getSignedMeta().getType());
     Assertions.assertEquals("root", stagingRoot.getSignedMeta().getType());
+    Assertions.assertEquals("root", v2StagingRoot.getSignedMeta().getType());
     Assertions.assertTrue(
         Collections.disjoint(
             prodRoot.getSignedMeta().getKeys().keySet(),
             stagingRoot.getSignedMeta().getKeys().keySet()),
         "Prod and staging TUF root key sets should be disjoint");
+    Assertions.assertTrue(
+        Collections.disjoint(
+            prodRoot.getSignedMeta().getKeys().keySet(),
+            v2StagingRoot.getSignedMeta().getKeys().keySet()),
+        "Prod and v2 staging TUF root key sets should be disjoint");
+    Assertions.assertTrue(
+        Collections.disjoint(
+            stagingRoot.getSignedMeta().getKeys().keySet(),
+            v2StagingRoot.getSignedMeta().getKeys().keySet()),
+        "Staging and v2 staging TUF root key sets should be disjoint");
   }
 
   @Test
@@ -194,6 +233,7 @@ class SigstoreTufClientTest {
       current.setContextClassLoader(null);
       Assertions.assertFalse(SigstoreTufClient.publicGoodRootProvider().get().isEmpty());
       Assertions.assertFalse(SigstoreTufClient.stagingRootProvider().get().isEmpty());
+      Assertions.assertFalse(SigstoreTufClient.v2StagingRootProvider().get().isEmpty());
     } finally {
       current.setContextClassLoader(original);
     }
@@ -213,9 +253,17 @@ class SigstoreTufClientTest {
         SigstoreTufClient.builder().tufCacheLocation(localStorePath).usePublicGoodInstance();
     Assertions.assertEquals(localStorePath, prodAfterCache.resolveTufCacheLocation());
 
+    var v2StagingAfterCache =
+        SigstoreTufClient.builder().tufCacheLocation(localStorePath).useV2StagingInstance();
+    Assertions.assertEquals(localStorePath, v2StagingAfterCache.resolveTufCacheLocation());
+
     var defaultProd = SigstoreTufClient.builder().usePublicGoodInstance().resolveTufCacheLocation();
     var defaultStaging = SigstoreTufClient.builder().useStagingInstance().resolveTufCacheLocation();
+    var defaultV2Staging =
+        SigstoreTufClient.builder().useV2StagingInstance().resolveTufCacheLocation();
     Assertions.assertNotEquals(defaultProd, defaultStaging);
+    Assertions.assertNotEquals(defaultProd, defaultV2Staging);
+    Assertions.assertNotEquals(defaultStaging, defaultV2Staging);
   }
 
   @Test

@@ -39,8 +39,15 @@ public class Main {
 
     String prodRoot = SigstoreTufClient.publicGoodRootProvider().get();
     String stagingRoot = SigstoreTufClient.stagingRootProvider().get();
-    if (prodRoot.isEmpty() || stagingRoot.isEmpty() || prodRoot.equals(stagingRoot)) {
-      throw new AssertionError("Bundled prod and staging roots must be non-empty and distinct");
+    String v2StagingRoot = SigstoreTufClient.v2StagingRootProvider().get();
+    if (prodRoot.isEmpty()
+        || stagingRoot.isEmpty()
+        || v2StagingRoot.isEmpty()
+        || prodRoot.equals(stagingRoot)
+        || prodRoot.equals(v2StagingRoot)
+        || stagingRoot.equals(v2StagingRoot)) {
+      throw new AssertionError(
+          "Bundled prod, staging, and v2 staging roots must be non-empty and distinct");
     }
   }
 }
