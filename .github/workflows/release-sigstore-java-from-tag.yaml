@@ -1,4 +1,4 @@
-name: Release sigstore-java and sigstore-maven-plugin to Maven Central
+name: Release sigstore-java packages to Maven Central
 on:
   workflow_dispatch:
   # user is expected to use a tag as the branch to run the action on
@@ -79,7 +79,7 @@ jobs:
           CENTRAL_PORTAL_USERNAME: ${{ steps.secrets.outputs.sonatype_username }}
           CENTRAL_PORTAL_PASSWORD: ${{ steps.secrets.outputs.sonatype_password }}
         run: |
-          ./gradlew clean :publishAggregationToCentralPortal -Prelease -Porg.gradle.java.installations.auto-download=false
+          ./gradlew clean :nmcpPublishAggregationToCentralPortal -Prelease -Porg.gradle.java.installations.auto-download=false
 
   create-release-on-github:
     runs-on: ubuntu-latest

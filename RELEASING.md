@@ -10,9 +10,9 @@ Create a release issue using the release template
 
 Tag the release at the version you wish (ex `v0.5.3`), this *MUST* match the project version (`0.5.3`). See version info in [gradle.properties](gradle.properties).
 
-## Release `sigstore-java` and `sigstore-maven-plugin`
+## Release Maven Central packages
 
-- Use the "Release sigstore-java and sigstore-maven-plugin to Maven Central" action against the tagged version `v0.5.3'. This action builds, signs and pushes the artifacts to Maven Central.
+- Use the "Release sigstore-java packages to Maven Central" action against the tagged version `v0.5.3`. This action builds, signs, and pushes `sigstore-(java|common|http|tuf|maven-plugin)` to Maven Central.
 
 #### Complete the release on maven central
 
@@ -26,8 +26,10 @@ Release the bundle:
 
 ## Release `sigstore-gradle-plugin` to Gradle Plugin Portal
 
-- Use the "Release sigstore gradle plugins to Gradle Plugin Portal" action against the tagged version `v0.5.3'. This action builds, signs and pushes the artifacts to the Gradle Plugin Portal
-- There is no follow up here, plugins are auto released on the plugin portal.## Reverting a failed release (Github only)
+Wait until the Maven Central packages from the previous step have been published and are available on Maven Central before running this action.
+
+- Use the "Release sigstore gradle plugins to Gradle Plugin Portal" action against the tagged version `v0.5.3`. This action builds, signs and pushes the artifacts to the Gradle Plugin Portal
+- There is no follow up here, plugins are auto released on the plugin portal.
 
 ## Revert a Release
 If a release build fails for any reason or the resulting artifacts are not as expected, you must clean-up
