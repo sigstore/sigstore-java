@@ -17,7 +17,6 @@ package dev.sigstore;
 
 import com.google.api.client.util.Preconditions;
 import com.google.common.annotations.VisibleForTesting;
-import com.google.common.io.Files;
 import dev.sigstore.VerificationOptions.CertificateMatcher;
 import dev.sigstore.VerificationOptions.UncheckedCertificateException;
 import dev.sigstore.bundle.Bundle;
@@ -162,17 +161,20 @@ public class KeylessVerifier {
     }
   }
 
-  /** Convenience wrapper around {@link #verify(byte[], Bundle, VerificationOptions)}. */
+  /**
+   * Verify that the inputs can attest to the validity of a signature over an artifact file using
+   * sigstore's keyless infrastructure. If no exception is thrown, it should be assumed verification
+   * has passed.
+   *
+   * @param artifact the path to the artifact file to verify
+   * @param bundle the sigstore signature bundle to verify
+   * @param options the keyless verification data and options
+   * @throws KeylessVerificationException if the artifact cannot be read or the signing information
+   *     could not be verified
+   */
   public void verify(Path artifact, Bundle bundle, VerificationOptions options)
       throws KeylessVerificationException {
-    var hashAlgorithm = findHashAlgorithm(bundle);
-    try {
-      var artifactDigest =
-          Files.asByteSource(artifact.toFile()).hash(Hashers.from(hashAlgorithm)).asBytes();
-      verify(artifactDigest, bundle, options);
-    } catch (IOException ex) {
-      throw new KeylessVerificationException("Could not hash artifact: " + artifact, ex);
-    }
+    verify(PathOrDigest.from(artifact), bundle, options);
   }
 
   /**
@@ -187,6 +189,12 @@ public class KeylessVerifier {
    */
   public void verify(byte[] artifactDigest, Bundle bundle, VerificationOptions options)
       throws KeylessVerificationException {
+    verify(PathOrDigest.from(artifactDigest), bundle, options);
+  }
+
+  private void verify(PathOrDigest artifact, Bundle bundle, VerificationOptions options)
+      throws KeylessVerificationException {
+    artifact.checkReadable();
 
     if (bundle.getDsseEnvelope().isEmpty() && bundle.getMessageSignature().isEmpty()) {
       throw new IllegalStateException(
@@ -226,11 +234,21 @@ public class KeylessVerifier {
     byte[] signature;
     if (bundle.getMessageSignature().isPresent()) { // hashedrekord
       var messageSignature = bundle.getMessageSignature().get();
-      checkMessageSignature(messageSignature, rekorEntry, artifactDigest, hashAlgorithm, leafCert);
+      checkMessageSignature(
+          messageSignature,
+          rekorEntry,
+          artifact.getDigest(hashAlgorithm).asBytes(),
+          hashAlgorithm,
+          leafCert);
       signature = messageSignature.getSignature();
     } else { // dsse
       var dsseEnvelope = bundle.getDsseEnvelope().get();
-      checkDsseEnvelope(rekorEntry, dsseEnvelope, artifactDigest, hashAlgorithm, leafCert);
+      checkDsseEnvelope(
+          rekorEntry,
+          dsseEnvelope,
+          artifact.getDigest(hashAlgorithm).asBytes(),
+          hashAlgorithm,
+          leafCert);
       signature = dsseEnvelope.getSignature();
     }
 
