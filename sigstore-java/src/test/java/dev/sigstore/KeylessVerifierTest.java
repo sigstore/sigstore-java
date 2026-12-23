@@ -49,6 +49,7 @@ import dev.sigstore.rekor.client.RekorTypeException;
 import dev.sigstore.rekor.client.RekorVerificationException;
 import dev.sigstore.strings.StringMatcher;
 import dev.sigstore.testing.CertGenerator;
+import dev.sigstore.timestamp.client.ImmutableTimestampResponse;
 import dev.sigstore.trustroot.ImmutableCertificateAuthority;
 import dev.sigstore.trustroot.ImmutableLogId;
 import dev.sigstore.trustroot.ImmutablePublicKey;
@@ -79,7 +80,9 @@ import java.util.Date;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import org.bouncycastle.asn1.ASN1ObjectIdentifier;
 import org.bouncycastle.asn1.DERUTF8String;
@@ -113,6 +116,7 @@ import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
@@ -889,6 +893,116 @@ public class KeylessVerifierTest {
   }
 
   @ParameterizedTest
+  @CsvSource({
+    "dev/sigstore/samples/bundles/bundle.sigstore, dev/sigstore/trustroot/trusted_root.json",
+    "dev/sigstore/samples/bundles/bundle-with-rekor-v2-entry.sigstore,"
+        + " dev/sigstore/trustroot/staging_trusted_root.json"
+  })
+  public void testVerify_certificateAuthorityRetiredBeforeSigningTime(
+      String bundleResource, String trustedRootResource) throws Exception {
+    var bundle =
+        Bundle.from(
+            new StringReader(
+                Resources.toString(Resources.getResource(bundleResource), StandardCharsets.UTF_8)));
+    var artifact = Resources.getResource("dev/sigstore/samples/bundles/artifact.txt").getPath();
+
+    // Retire CAs valid at leaf notBefore (1s before the verified signing time), so the leaf's own
+    // notBefore falls inside validFor while the verified signing time falls outside it.
+    var notBefore = Certificates.getLeaf(bundle.getCertPath()).getNotBefore().toInstant();
+    SigstoreTrustedRoot baseRoot;
+    try (var in = Resources.getResource(trustedRootResource).openStream()) {
+      baseRoot = SigstoreTrustedRoot.from(in);
+    }
+    var retiredRoot = constrainCAsValidFor(baseRoot, notBefore, vf -> vf.end(notBefore));
+    var verifier = KeylessVerifier.builder().trustedRootProvider(() -> retiredRoot).build();
+
+    var ex =
+        Assertions.assertThrows(
+            KeylessVerificationException.class,
+            () -> verifier.verify(Path.of(artifact), bundle, VerificationOptions.empty()));
+    Assertions.assertEquals(
+        "Fulcio certificate was not valid: No valid Certificate Authorities found when validating"
+            + " certificate",
+        ex.getMessage());
+  }
+
+  @Test
+  public void testVerify_multipleSigningTimes_allMustFallWithinCaValidity() throws Exception {
+    var baseBundle =
+        Bundle.from(
+            new StringReader(
+                Resources.toString(
+                    Resources.getResource(
+                        "dev/sigstore/samples/bundles/bundle-with-timestamp.sigstore"),
+                    StandardCharsets.UTF_8)));
+    var baseEntry = baseBundle.getEntries().get(0);
+    var tsaTime =
+        ImmutableTimestampResponse.builder()
+            .encoded(baseBundle.getTimestamps().get(0).getRfc3161Timestamp())
+            .build()
+            .getGenTime()
+            .toInstant();
+    var cutoff = tsaTime.plusSeconds(1);
+    long setEpochSeconds = tsaTime.plusSeconds(2).getEpochSecond();
+    byte[] bodyBytes = Base64.getDecoder().decode(baseEntry.getBody());
+
+    SigstoreTrustedRoot baseRoot;
+    try (var in =
+        Resources.getResource("dev/sigstore/trustroot/staging_trusted_root.json").openStream()) {
+      baseRoot = SigstoreTrustedRoot.from(in);
+    }
+    var resigned = resignTlogEntry(baseBundle, baseRoot, bodyBytes, setEpochSeconds);
+    var artifact = Resources.getResource("dev/sigstore/samples/bundles/artifact.txt").getPath();
+
+    // Baseline: both distinct verified timestamps (SET = tsaTime+2s, TSA = tsaTime) pass.
+    var unretiredVerifier =
+        KeylessVerifier.builder().trustedRootProvider(() -> resigned.trustedRoot()).build();
+    Assertions.assertDoesNotThrow(
+        () ->
+            unretiredVerifier.verify(
+                Path.of(artifact), resigned.bundle(), VerificationOptions.empty()));
+
+    // Split TSA (tsaTime) and SET (tsaTime+2s) at cutoff = tsaTime+1s in both directions so one
+    // verified timestamp is strictly inside CA validFor and the other is strictly outside.
+    for (var constrainedRoot :
+        List.of(
+            constrainCAsValidFor(resigned.trustedRoot(), cutoff, vf -> vf.end(cutoff)),
+            constrainCAsValidFor(resigned.trustedRoot(), cutoff, vf -> vf.start(cutoff)))) {
+      var verifier = KeylessVerifier.builder().trustedRootProvider(() -> constrainedRoot).build();
+      var ex =
+          Assertions.assertThrows(
+              KeylessVerificationException.class,
+              () ->
+                  verifier.verify(
+                      Path.of(artifact), resigned.bundle(), VerificationOptions.empty()));
+      Assertions.assertEquals(
+          "Fulcio certificate was not valid: No valid Certificate Authorities found when validating"
+              + " certificate",
+          ex.getMessage());
+    }
+  }
+
+  private static SigstoreTrustedRoot constrainCAsValidFor(
+      SigstoreTrustedRoot baseRoot, Instant target, Consumer<ImmutableValidFor.Builder> adjuster) {
+    var updatedCAs =
+        baseRoot.getCAs().stream()
+            .map(
+                ca -> {
+                  if (!ca.getValidFor().contains(target)) {
+                    return ca;
+                  }
+                  var validFor = ImmutableValidFor.builder().from(ca.getValidFor());
+                  adjuster.accept(validFor);
+                  return ImmutableCertificateAuthority.builder()
+                      .from(ca)
+                      .validFor(validFor.build())
+                      .build();
+                })
+            .collect(Collectors.toList());
+    return ImmutableSigstoreTrustedRoot.builder().from(baseRoot).cAs(updatedCAs).build();
+  }
+
+  @ParameterizedTest
   @ValueSource(
       strings = {
         "ECDSA_P256_SHA_256",
@@ -1112,29 +1226,22 @@ public class KeylessVerifierTest {
         ex.getMessage());
   }
 
-  /**
-   * Mutates a bundle's transparency-log body and re-signs a 1-leaf Merkle tree + checkpoint (and
-   * SET if present) under an ephemeral tlog key on the trusted root so {@link
-   * dev.sigstore.rekor.client.RekorVerifier} passes and verification reaches body-consistency
-   * checks.
-   */
-  private static KeylessVerificationException verifyWithMutatedTlogBody(
-      String bundleResource, String trustedRootResource, Function<String, String> bodyMutator)
-      throws Exception {
-    var baseBundle =
-        Bundle.from(
-            new StringReader(
-                Resources.toString(Resources.getResource(bundleResource), StandardCharsets.UTF_8)));
-    var baseEntry = baseBundle.getEntries().get(0);
-    var decodedBody =
-        new String(Base64.getDecoder().decode(baseEntry.getBody()), StandardCharsets.UTF_8);
-    byte[] modifiedBody = bodyMutator.apply(decodedBody).getBytes(StandardCharsets.UTF_8);
+  private record ResignedTlogBundle(Bundle bundle, SigstoreTrustedRoot trustedRoot) {}
 
+  /**
+   * Re-signs a bundle's transparency-log entry (1-leaf Merkle tree + checkpoint, plus SET if
+   * present) with the given body bytes and integratedTime under an ephemeral tlog key on the
+   * trusted root.
+   */
+  private static ResignedTlogBundle resignTlogEntry(
+      Bundle baseBundle, SigstoreTrustedRoot baseRoot, byte[] bodyBytes, long integratedTime)
+      throws Exception {
+    var baseEntry = baseBundle.getEntries().get(0);
     var tlogSigner = Signers.from(AlgorithmRegistry.SigningAlgorithm.PKIX_ECDSA_P256_SHA_256);
     byte[] spki = tlogSigner.getPublicKey().getEncoded();
     byte[] keyId = Hashing.sha256().hashBytes(spki).asBytes();
     byte[] leafHash =
-        Hashing.sha256().newHasher().putByte((byte) 0x00).putBytes(modifiedBody).hash().asBytes();
+        Hashing.sha256().newHasher().putByte((byte) 0x00).putBytes(bodyBytes).hash().asBytes();
 
     String origin = "rekor.test";
     String signedHeader = origin + "\n1\n" + Base64.getEncoder().encodeToString(leafHash) + "\n";
@@ -1160,7 +1267,8 @@ public class KeylessVerifierTest {
             .from(baseEntry)
             .logID(Hex.toHexString(keyId))
             .logIndex(0L)
-            .body(Base64.getEncoder().encodeToString(modifiedBody))
+            .integratedTime(integratedTime)
+            .body(Base64.getEncoder().encodeToString(bodyBytes))
             .verification(ImmutableVerification.builder().inclusionProof(inclusionProof).build())
             .build();
     var baseSet = baseEntry.getVerification().getSignedEntryTimestamp();
@@ -1189,19 +1297,43 @@ public class KeylessVerifierTest {
                     .validFor(ImmutableValidFor.builder().start(Instant.EPOCH).build())
                     .build())
             .build();
+    var trustedRoot =
+        ImmutableSigstoreTrustedRoot.builder().from(baseRoot).tLogs(List.of(testTlog)).build();
+    var bundle = ImmutableBundle.builder().from(baseBundle).entries(List.of(entry)).build();
+    return new ResignedTlogBundle(bundle, trustedRoot);
+  }
+
+  /**
+   * Mutates a bundle's transparency-log body and re-signs a 1-leaf Merkle tree + checkpoint (and
+   * SET if present) under an ephemeral tlog key on the trusted root so {@link
+   * dev.sigstore.rekor.client.RekorVerifier} passes and verification reaches body-consistency
+   * checks.
+   */
+  private static KeylessVerificationException verifyWithMutatedTlogBody(
+      String bundleResource, String trustedRootResource, Function<String, String> bodyMutator)
+      throws Exception {
+    var baseBundle =
+        Bundle.from(
+            new StringReader(
+                Resources.toString(Resources.getResource(bundleResource), StandardCharsets.UTF_8)));
+    var baseEntry = baseBundle.getEntries().get(0);
+    var decodedBody =
+        new String(Base64.getDecoder().decode(baseEntry.getBody()), StandardCharsets.UTF_8);
+    byte[] modifiedBody = bodyMutator.apply(decodedBody).getBytes(StandardCharsets.UTF_8);
+
     SigstoreTrustedRoot baseRoot;
     try (var in = Resources.getResource(trustedRootResource).openStream()) {
       baseRoot = SigstoreTrustedRoot.from(in);
     }
-    var trustedRoot =
-        ImmutableSigstoreTrustedRoot.builder().from(baseRoot).tLogs(List.of(testTlog)).build();
-    var verifier = KeylessVerifier.builder().trustedRootProvider(() -> trustedRoot).build();
-    var bundle = ImmutableBundle.builder().from(baseBundle).entries(List.of(entry)).build();
+    var resigned =
+        resignTlogEntry(baseBundle, baseRoot, modifiedBody, baseEntry.getIntegratedTime());
+    var verifier =
+        KeylessVerifier.builder().trustedRootProvider(() -> resigned.trustedRoot()).build();
     var artifact = Resources.getResource("dev/sigstore/samples/bundles/artifact.txt").getPath();
 
     return Assertions.assertThrows(
         KeylessVerificationException.class,
-        () -> verifier.verify(Path.of(artifact), bundle, VerificationOptions.empty()));
+        () -> verifier.verify(Path.of(artifact), resigned.bundle(), VerificationOptions.empty()));
   }
 
   @Test

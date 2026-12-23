@@ -67,9 +67,11 @@ import java.util.Arrays;
 import java.util.Base64;
 import java.util.Date;
 import java.util.EnumMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.stream.Collectors;
 import org.bouncycastle.util.encoders.DecoderException;
 import org.bouncycastle.util.encoders.Hex;
@@ -246,11 +248,14 @@ public class KeylessVerifier {
       entryTime = (set != null && !set.isEmpty()) ? rekorEntry.getIntegratedTimeInstant() : null;
     }
 
-    verifyTimestamps(leafCert, bundle.getTimestamps(), entryTime, signature);
+    var signingTimes = verifyTimestamps(leafCert, bundle.getTimestamps(), entryTime, signature);
 
-    // a trusted CT log
+    // validate the signing certificate chain and CT log SCT at each verified signing time
     try {
-      fulcioVerifier.verifySigningCertificate(signingCert, options.getCtLogOptions());
+      for (var signingTime : signingTimes) {
+        fulcioVerifier.verifySigningCertificate(
+            signingCert, options.getCtLogOptions(), signingTime);
+      }
     } catch (FulcioVerificationException | IOException ex) {
       throw new KeylessVerificationException(
           "Fulcio certificate was not valid: " + ex.getMessage(), ex);
@@ -270,7 +275,7 @@ public class KeylessVerifier {
     }
   }
 
-  private void verifyTimestamps(
+  private Set<Instant> verifyTimestamps(
       X509Certificate leafCert,
       List<Bundle.Timestamp> timestamps,
       Instant entryTime,
@@ -279,6 +284,7 @@ public class KeylessVerifier {
     if (timestamps.isEmpty() && entryTime == null) {
       throw new KeylessVerificationException("No valid timestamps found in bundle");
     }
+    var verifiedTimes = new LinkedHashSet<Instant>();
     if (entryTime != null) {
       var entryDate = Date.from(entryTime);
       try {
@@ -288,6 +294,7 @@ public class KeylessVerifier {
       } catch (CertificateExpiredException e) {
         throw new KeylessVerificationException("Signing time was after certificate expiry", e);
       }
+      verifiedTimes.add(entryTime);
     }
     for (Bundle.Timestamp timestamp : timestamps) {
       byte[] tsBytes = timestamp.getRfc3161Timestamp();
@@ -299,6 +306,7 @@ public class KeylessVerifier {
         var tsResp = ImmutableTimestampResponse.builder().encoded(tsBytes).build();
         timestampVerifier.verify(tsResp, signature);
         leafCert.checkValidity(tsResp.getGenTime());
+        verifiedTimes.add(tsResp.getGenTime().toInstant());
       } catch (TimestampException
           | CertificateNotYetValidException
           | CertificateExpiredException
@@ -307,6 +315,7 @@ public class KeylessVerifier {
             "RFC3161 timestamp verification failed: " + e.getMessage(), e);
       }
     }
+    return verifiedTimes;
   }
 
   @VisibleForTesting

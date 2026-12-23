@@ -23,6 +23,7 @@ import com.google.errorprone.annotations.CanIgnoreReturnValue;
 import com.google.errorprone.annotations.CheckReturnValue;
 import com.google.errorprone.annotations.concurrent.GuardedBy;
 import com.google.protobuf.ByteString;
+import dev.sigstore.VerificationOptions.CTLogOptions;
 import dev.sigstore.bundle.Bundle;
 import dev.sigstore.bundle.Bundle.MessageSignature;
 import dev.sigstore.bundle.ImmutableBundle;
@@ -624,7 +625,10 @@ public class KeylessSigner implements AutoCloseable {
 
       var trimmed = fulcioVerifier.trimTrustedParent(renewedSigningCert);
 
-      fulcioVerifier.verifySigningCertificate(trimmed);
+      fulcioVerifier.verifySigningCertificate(
+          trimmed,
+          CTLogOptions.builder().isEnabled(true).build(),
+          Certificates.getLeaf(trimmed).getNotBefore().toInstant());
       this.signingCert = trimmed;
       signingCertPemBytes = Certificates.toPemBytes(signingCert);
       encodedCert = Certificates.getLeaf(signingCert).getEncoded();
