@@ -158,28 +158,22 @@ public class FulcioVerifier {
 
   /**
    * Verify that the leaf certificate conforms to the Sigstore X.509 leaf profile, that the cert
-   * chain is valid (including intermediate ExtendedKeyUsage checks) and chains up to the trust
-   * anchor (fulcio public key) configured in this validator, and that the leaf certificate contains
-   * at least one valid SCT.
+   * chain is valid at {@code signingTime} (including intermediate ExtendedKeyUsage checks) and
+   * chains up to a trust anchor valid at {@code signingTime}, and that the leaf certificate
+   * satisfies the given CT log policy.
    *
    * @param signingCertificate containing a certificate chain, this chain should not contain any
    *     trusted root or trusted intermediates
+   * @param ctLogOptions certificate-transparency verification policy
+   * @param signingTime verified time at which the signature was made, used to select valid CAs from
+   *     the trusted root and as the PKIX path-validation date
    * @throws FulcioVerificationException if verification fails for any reason
    */
-  public void verifySigningCertificate(CertPath signingCertificate)
-      throws FulcioVerificationException, IOException {
-    verifySigningCertificate(signingCertificate, CTLogOptions.builder().isEnabled(true).build());
-  }
-
-  /**
-   * Verify a signing certificate against the Sigstore X.509 leaf profile, intermediate
-   * ExtendedKeyUsage constraints, and trust anchors, applying the given certificate-transparency
-   * policy (see {@link #verifySct(CertPath, CTLogOptions)}).
-   */
-  public void verifySigningCertificate(CertPath signingCertificate, CTLogOptions ctLogOptions)
+  public void verifySigningCertificate(
+      CertPath signingCertificate, CTLogOptions ctLogOptions, Instant signingTime)
       throws FulcioVerificationException, IOException {
     verifyLeafCertificate(Certificates.getLeaf(signingCertificate));
-    CertPath fullCertPath = validateCertPath(signingCertificate);
+    CertPath fullCertPath = validateCertPath(signingCertificate, signingTime);
     verifyIntermediateCertificates(fullCertPath);
     verifySct(fullCertPath, ctLogOptions);
   }
@@ -310,8 +304,12 @@ public class FulcioVerifier {
    * certificate path combining the provided un-trusted certs and a known set of trusted and
    * intermediate certs. If a full certificate is provided with a self signed root, this should
    * attempt to match the root/intermediate with a trusted chain.
+   *
+   * @param signingTime time used both to select valid CAs from the trusted root and as the PKIX
+   *     path-validation date
    */
-  CertPath validateCertPath(CertPath signingCertificate) throws FulcioVerificationException {
+  CertPath validateCertPath(CertPath signingCertificate, Instant signingTime)
+      throws FulcioVerificationException {
     CertPathValidator cpv;
     try {
       cpv = CertPathValidator.getInstance("PKIX");
@@ -323,8 +321,7 @@ public class FulcioVerifier {
           e);
     }
 
-    var leaf = Certificates.getLeaf(signingCertificate);
-    var validCAs = CertificateAuthority.find(cas, leaf.getNotBefore().toInstant());
+    var validCAs = CertificateAuthority.find(cas, signingTime);
 
     if (validCAs.size() == 0) {
       throw new FulcioVerificationException(
@@ -344,12 +341,7 @@ public class FulcioVerifier {
             e);
       }
       pkixParams.setRevocationEnabled(false);
-
-      // these certs are only valid for 15 minutes, so find a time in the validity period
-      @SuppressWarnings("JavaUtilDate")
-      Date dateInValidityPeriod =
-          new Date(Certificates.getLeaf(signingCertificate).getNotBefore().getTime());
-      pkixParams.setDate(dateInValidityPeriod);
+      pkixParams.setDate(Date.from(signingTime));
 
       CertPath fullCertPath;
       try {

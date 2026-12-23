@@ -16,6 +16,8 @@
 package fuzzing;
 
 import com.code_intelligence.jazzer.api.FuzzedDataProvider;
+import dev.sigstore.VerificationOptions.CTLogOptions;
+import dev.sigstore.encryption.certificates.Certificates;
 import dev.sigstore.fulcio.client.FulcioVerificationException;
 import dev.sigstore.fulcio.client.FulcioVerifier;
 import java.io.ByteArrayInputStream;
@@ -46,7 +48,10 @@ public class FulcioVerifierFuzzer {
       CertPath sc = cf.generateCertPath(certList);
       FulcioVerifier fv = FulcioVerifier.newFulcioVerifier(cas, ctLogs);
 
-      fv.verifySigningCertificate(sc);
+      fv.verifySigningCertificate(
+          sc,
+          CTLogOptions.builder().isEnabled(true).build(),
+          Certificates.getLeaf(sc).getNotBefore().toInstant());
     } catch (CertificateException
         | FulcioVerificationException
         | InvalidKeySpecException

@@ -117,7 +117,10 @@ public class FulcioVerifierTest {
     var fulcioVerifier =
         FulcioVerifier.newFulcioVerifier(trustRoot.getCAs(), Collections.emptyList());
     try {
-      fulcioVerifier.verifySigningCertificate(signingCertificate);
+      fulcioVerifier.verifySigningCertificate(
+          signingCertificate,
+          enabledCTLog(),
+          Certificates.getLeaf(signingCertificate).getNotBefore().toInstant());
       Assertions.fail();
     } catch (FulcioVerificationException fve) {
       Assertions.assertEquals("No ct logs were provided to verifier", fve.getMessage());
@@ -142,7 +145,10 @@ public class FulcioVerifierTest {
     var signingCertificate = Certificates.fromPemChain(certsWithEmbeddedSct);
     var fulcioVerifier = FulcioVerifier.newFulcioVerifier(trustRoot);
 
-    fulcioVerifier.verifySigningCertificate(signingCertificate);
+    fulcioVerifier.verifySigningCertificate(
+        signingCertificate,
+        enabledCTLog(),
+        Certificates.getLeaf(signingCertificate).getNotBefore().toInstant());
   }
 
   @Test
@@ -151,7 +157,10 @@ public class FulcioVerifierTest {
     var fulcioVerifier = FulcioVerifier.newFulcioVerifier(trustRoot);
 
     Assertions.assertEquals(1, bundle.getCertPath().getCertificates().size());
-    fulcioVerifier.verifySigningCertificate(bundle.getCertPath());
+    fulcioVerifier.verifySigningCertificate(
+        bundle.getCertPath(),
+        enabledCTLog(),
+        bundle.getEntries().get(0).getIntegratedTimeInstant());
   }
 
   @Test
@@ -183,7 +192,7 @@ public class FulcioVerifierTest {
     var leaf = leafFactory.create(ca);
     var fulcioVerifier = FulcioVerifier.newFulcioVerifier(List.of(ca.authority), List.of());
 
-    fulcioVerifier.verifySigningCertificate(Certificates.toCertPath(leaf), disabledCTLog());
+    fulcioVerifier.verifySigningCertificate(Certificates.toCertPath(leaf), disabledCTLog(), ca.now);
   }
 
   static Stream<Arguments> validLeafProfiles() {
@@ -217,7 +226,7 @@ public class FulcioVerifierTest {
             FulcioVerificationException.class,
             () ->
                 fulcioVerifier.verifySigningCertificate(
-                    Certificates.toCertPath(leaf), disabledCTLog()));
+                    Certificates.toCertPath(leaf), disabledCTLog(), ca.now));
     Assertions.assertEquals(expectedMessage, fve.getMessage());
     if (expectedCause != null) {
       Assertions.assertInstanceOf(expectedCause, fve.getCause());
@@ -318,7 +327,7 @@ public class FulcioVerifierTest {
     var chain = ca.issueWithIntermediate(intermediateEkuBytes, intermediateInCaCertPath);
     var fulcioVerifier = FulcioVerifier.newFulcioVerifier(List.of(chain.authority), List.of());
 
-    fulcioVerifier.verifySigningCertificate(chain.signingCertificate, disabledCTLog());
+    fulcioVerifier.verifySigningCertificate(chain.signingCertificate, disabledCTLog(), ca.now);
   }
 
   static Stream<Arguments> validIntermediateProfiles() throws Exception {
@@ -346,7 +355,8 @@ public class FulcioVerifierTest {
         Assertions.assertThrows(
             FulcioVerificationException.class,
             () ->
-                fulcioVerifier.verifySigningCertificate(chain.signingCertificate, disabledCTLog()));
+                fulcioVerifier.verifySigningCertificate(
+                    chain.signingCertificate, disabledCTLog(), ca.now));
     Assertions.assertEquals(expectedMessage, fve.getMessage());
   }
 
@@ -426,7 +436,8 @@ public class FulcioVerifierTest {
             .buildWithPublicKey(p384LeafKey);
 
     var verifier = FulcioVerifier.newFulcioVerifier(List.of(testCa.authority), List.of(p384CtLog));
-    verifier.verifySigningCertificate(Certificates.toCertPath(leafWithSct), enabledCTLog());
+    verifier.verifySigningCertificate(
+        Certificates.toCertPath(leafWithSct), enabledCTLog(), testCa.now);
 
     // Tampering with the SCT signature must fail verification.
     byte[] badSigBytes = sctSigBytes.clone();
@@ -444,7 +455,7 @@ public class FulcioVerifierTest {
             FulcioVerificationException.class,
             () ->
                 verifier.verifySigningCertificate(
-                    Certificates.toCertPath(leafWithBadSct), enabledCTLog()));
+                    Certificates.toCertPath(leafWithBadSct), enabledCTLog(), testCa.now));
     Assertions.assertEquals("No valid SCTs were found, all(1) SCTs were invalid", ex.getMessage());
   }
 
@@ -467,6 +478,42 @@ public class FulcioVerifierTest {
     Serialization.writeVariableBytes(
         listOut, listBody.toByteArray(), CTConstants.SCT_LIST_LENGTH_BYTES);
     return new DEROctetString(listOut.toByteArray()).getEncoded();
+  }
+
+  @Test
+  public void verifySigningCertificate_caRetiredBeforeSigningTime() throws Exception {
+    var ca = new TestCa();
+    var certPath = Certificates.toCertPath(ca.leaf().build());
+    // Leaf notBefore is ca.now - 1m (inside CA validFor), while signingTime ca.now is after CA
+    // retirement.
+    var retired = ca.retiredAt(ca.now.minus(Duration.ofSeconds(30)));
+    var fulcioVerifier = FulcioVerifier.newFulcioVerifier(List.of(retired), List.of());
+
+    var fve =
+        Assertions.assertThrows(
+            FulcioVerificationException.class,
+            () -> fulcioVerifier.verifySigningCertificate(certPath, disabledCTLog(), ca.now));
+    Assertions.assertEquals(
+        "No valid Certificate Authorities found when validating certificate", fve.getMessage());
+  }
+
+  @Test
+  public void verifySigningCertificate_leafExpiredAtSigningTime() throws Exception {
+    var ca = new TestCa();
+    var certPath = Certificates.toCertPath(ca.leaf().build());
+    var fulcioVerifier = FulcioVerifier.newFulcioVerifier(List.of(ca.authority), List.of());
+
+    // CA is still valid at ca.now + 20m, while the leaf expired at ca.now + 10m; PKIX must fail
+    // against signingTime rather than leaf.notBefore.
+    var fve =
+        Assertions.assertThrows(
+            FulcioVerificationException.class,
+            () ->
+                fulcioVerifier.verifySigningCertificate(
+                    certPath, disabledCTLog(), ca.now.plus(Duration.ofMinutes(20))));
+    Assertions.assertTrue(
+        fve.getMessage().startsWith("Certificate was not verifiable against CAs"),
+        "unexpected error: " + fve.getMessage());
   }
 
   private static @NonNull ImmutableCTLogOptions enabledCTLog() {
@@ -513,6 +560,14 @@ public class FulcioVerifierTest {
           .uri(URI.create("https://fulcio.test"))
           .validFor(ImmutableValidFor.builder().start(now.minus(Duration.ofHours(1))).build())
           .subject(ImmutableSubject.builder().organization("test").commonName("test").build())
+          .build();
+    }
+
+    CertificateAuthority retiredAt(Instant end) {
+      return ImmutableCertificateAuthority.builder()
+          .from(authority)
+          .validFor(
+              ImmutableValidFor.builder().start(now.minus(Duration.ofHours(1))).end(end).build())
           .build();
     }
 
