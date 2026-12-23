@@ -56,6 +56,7 @@ import dev.sigstore.trustroot.ImmutableSigstoreTrustedRoot;
 import dev.sigstore.trustroot.ImmutableSubject;
 import dev.sigstore.trustroot.ImmutableTransparencyLog;
 import dev.sigstore.trustroot.ImmutableValidFor;
+import java.io.IOException;
 import java.io.StringReader;
 import java.math.BigInteger;
 import java.net.URI;
@@ -74,6 +75,7 @@ import java.util.Arrays;
 import java.util.Base64;
 import java.util.Date;
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
 import java.util.stream.Stream;
 import org.bouncycastle.asn1.ASN1ObjectIdentifier;
@@ -101,8 +103,10 @@ import org.bouncycastle.util.encoders.Hex;
 import org.hamcrest.CoreMatchers;
 import org.hamcrest.MatcherAssert;
 import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
@@ -568,10 +572,7 @@ public class KeylessVerifierTest {
                     badArtifactDigest,
                     Bundle.from(new StringReader(bundleFile)),
                     VerificationOptions.empty()));
-    MatcherAssert.assertThat(
-        ex.getMessage(),
-        CoreMatchers.startsWith(
-            "Provided artifact digest does not match any subject sha256 digests in DSSE payload"));
+    Assertions.assertEquals("No matching subject found in DSSE payload", ex.getMessage());
   }
 
   @Test
@@ -808,10 +809,7 @@ public class KeylessVerifierTest {
                     badArtifactDigest,
                     Bundle.from(new StringReader(bundleFile)),
                     VerificationOptions.empty()));
-    MatcherAssert.assertThat(
-        ex.getMessage(),
-        CoreMatchers.startsWith(
-            "Provided artifact digest does not match any subject sha256 digests in DSSE payload"));
+    Assertions.assertEquals("No matching subject found in DSSE payload", ex.getMessage());
   }
 
   @Test
@@ -1047,6 +1045,43 @@ public class KeylessVerifierTest {
   }
 
   @Test
+  @Timeout(value = 30, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+  public void testVerify_messageDigestAlgorithmMismatch_doesNotReadArtifact(@TempDir Path tempDir)
+      throws Exception {
+    Path fifo = createFifo(tempDir.resolve("unread.fifo"));
+    var bundleFile =
+        Resources.toString(
+            Resources.getResource(
+                "dev/sigstore/samples/bundles/PKIX_ECDSA_P384_SHA_384.sigstore.json"),
+            StandardCharsets.UTF_8);
+    var baseBundle = Bundle.from(new StringReader(bundleFile));
+    var origSig = baseBundle.getMessageSignature().orElseThrow();
+    var mismatchedBundle =
+        ImmutableBundle.builder()
+            .from(baseBundle)
+            .messageSignature(
+                ImmutableMessageSignature.builder()
+                    .signature(origSig.getSignature())
+                    .messageDigest(
+                        ImmutableMessageDigest.builder()
+                            .hashAlgorithm(AlgorithmRegistry.HashAlgorithm.SHA2_256)
+                            .digest(origSig.getMessageDigest().orElseThrow().getDigest())
+                            .build())
+                    .build())
+            .build();
+
+    // Opening a FIFO with no writer blocks indefinitely, so returning this error proves the
+    // messageDigest algorithm mismatch is rejected before opening/hashing the artifact.
+    var ex =
+        Assertions.assertThrows(
+            KeylessVerificationException.class,
+            () -> publicVerifier.verify(fifo, mismatchedBundle, VerificationOptions.empty()));
+    Assertions.assertEquals(
+        "Bundle message digest algorithm (SHA256) does not match expected hash algorithm (SHA384)",
+        ex.getMessage());
+  }
+
+  @Test
   public void testVerify_rekorV2_logEntryDigestAlgorithmMismatch() throws Exception {
     var originalBundleFile =
         Resources.toString(
@@ -1149,10 +1184,26 @@ public class KeylessVerifierTest {
         Assertions.assertThrows(
             KeylessVerificationException.class,
             () -> publicVerifier.verify(shortDigest, modifiedBundle, VerificationOptions.empty()));
-    MatcherAssert.assertThat(
-        ex.getMessage(),
-        CoreMatchers.startsWith(
-            "Provided artifact digest does not match any subject sha256 digests in DSSE payload"));
+    Assertions.assertEquals("No matching subject found in DSSE payload", ex.getMessage());
+
+    var artifact = Resources.getResource("dev/sigstore/samples/bundles/artifact.txt").getPath();
+    var pathEx =
+        Assertions.assertThrows(
+            KeylessVerificationException.class,
+            () ->
+                publicVerifier.verify(
+                    Path.of(artifact), modifiedBundle, VerificationOptions.empty()));
+    Assertions.assertEquals("No matching subject found in DSSE payload", pathEx.getMessage());
+  }
+
+  private static Path createFifo(Path fifo) throws InterruptedException {
+    try {
+      int rc = new ProcessBuilder("mkfifo", fifo.toString()).start().waitFor();
+      Assumptions.assumeTrue(rc == 0, "mkfifo failed with exit code " + rc);
+    } catch (IOException ex) {
+      Assumptions.abort("mkfifo not available: " + ex.getMessage());
+    }
+    return fifo;
   }
 
   @Test
@@ -1172,7 +1223,328 @@ public class KeylessVerifierTest {
     verifySyntheticP384EndToEnd(tempDir, true, true);
   }
 
+  @Test
+  public void testVerify_ecdsaP384_dsseDynamicSubjects(@TempDir Path tempDir) throws Exception {
+    byte[] artifactBytes = "ecdsa p-384 dsse dynamic subjects\n".getBytes(StandardCharsets.UTF_8);
+    byte[] sha256Digest = Hashing.sha256().hashBytes(artifactBytes).asBytes();
+    byte[] sha384Digest = Hashing.sha384().hashBytes(artifactBytes).asBytes();
+    byte[] sha512Digest = Hashing.sha512().hashBytes(artifactBytes).asBytes();
+    String wrongSha256Hex =
+        Hex.toHexString(Hashing.sha256().hashString("wrong", StandardCharsets.UTF_8).asBytes());
+    String wrongSha384Hex =
+        Hex.toHexString(Hashing.sha384().hashString("wrong", StandardCharsets.UTF_8).asBytes());
+
+    // sha384-only subject
+    verifySyntheticP384(
+        tempDir.resolve("sha384-only"),
+        true,
+        true,
+        artifactBytes,
+        String.format(
+            Locale.ROOT,
+            """
+            [{"name": "artifact.txt", "digest": {"sha384": "%s"}}]
+            """,
+            Hex.toHexString(sha384Digest)),
+        (verifier, artifactPath, bundle, options) -> {
+          verifier.verify(artifactPath, bundle, options);
+          verifier.verify(sha384Digest, bundle, options);
+        });
+
+    // sha512-only subject
+    verifySyntheticP384(
+        tempDir.resolve("sha512-only"),
+        true,
+        true,
+        artifactBytes,
+        String.format(
+            Locale.ROOT,
+            """
+            [{"name": "artifact.txt", "digest": {"sha512": "%s"}}]
+            """,
+            Hex.toHexString(sha512Digest)),
+        (verifier, artifactPath, bundle, options) -> {
+          verifier.verify(artifactPath, bundle, options);
+          verifier.verify(sha512Digest, bundle, options);
+        });
+
+    // multi-subject / multi-algorithm match (subject[0] sha256 mismatch, subject[1] sha384 match)
+    verifySyntheticP384(
+        tempDir.resolve("multi-subject"),
+        true,
+        true,
+        artifactBytes,
+        String.format(
+            Locale.ROOT,
+            """
+            [
+              {"name": "other.txt", "digest": {"sha256": "%s"}},
+              {"name": "artifact.txt", "digest": {"sha384": "%s"}}
+            ]
+            """,
+            wrongSha256Hex,
+            Hex.toHexString(sha384Digest)),
+        (verifier, artifactPath, bundle, options) -> {
+          verifier.verify(artifactPath, bundle, options);
+          verifier.verify(sha384Digest, bundle, options);
+
+          byte[] sha1LengthDigest = new byte[20];
+          var badLenEx =
+              Assertions.assertThrows(
+                  KeylessVerificationException.class,
+                  () -> verifier.verify(sha1LengthDigest, bundle, options));
+          Assertions.assertEquals(
+              "No matching subject found in DSSE payload", badLenEx.getMessage());
+        });
+
+    // multi-algorithm subject with malformed hex ignored alongside valid sha256 and sha512
+    verifySyntheticP384(
+        tempDir.resolve("multi-alg-malformed"),
+        true,
+        true,
+        artifactBytes,
+        String.format(
+            Locale.ROOT,
+            """
+            [
+              {
+                "name": "artifact.txt",
+                "digest": {
+                  "sha384": "not-hex",
+                  "sha256": "%s",
+                  "sha512": "%s"
+                }
+              }
+            ]
+            """,
+            Hex.toHexString(sha256Digest),
+            Hex.toHexString(sha512Digest)),
+        (verifier, artifactPath, bundle, options) -> {
+          verifier.verify(artifactPath, bundle, options);
+          verifier.verify(sha256Digest, bundle, options);
+          verifier.verify(sha512Digest, bundle, options);
+        });
+
+    // single subject with mixed match (wrong sha256, valid sha512): ANY digest match passes for
+    // Path and matching byte[], while non-matching byte[] (sha256) fails
+    verifySyntheticP384(
+        tempDir.resolve("single-subject-mixed"),
+        true,
+        true,
+        artifactBytes,
+        String.format(
+            Locale.ROOT,
+            """
+            [
+              {
+                "name": "artifact.txt",
+                "digest": {
+                  "sha256": "%s",
+                  "sha512": "%s"
+                }
+              }
+            ]
+            """,
+            wrongSha256Hex,
+            Hex.toHexString(sha512Digest)),
+        (verifier, artifactPath, bundle, options) -> {
+          verifier.verify(artifactPath, bundle, options);
+          verifier.verify(sha512Digest, bundle, options);
+
+          var sha256Ex =
+              Assertions.assertThrows(
+                  KeylessVerificationException.class,
+                  () -> verifier.verify(sha256Digest, bundle, options));
+          Assertions.assertEquals(
+              "No matching subject found in DSSE payload", sha256Ex.getMessage());
+        });
+
+    // empty subject list
+    verifySyntheticP384(
+        tempDir.resolve("empty-subjects"),
+        true,
+        true,
+        artifactBytes,
+        "[]",
+        (verifier, artifactPath, bundle, options) -> {
+          var pathEx =
+              Assertions.assertThrows(
+                  KeylessVerificationException.class,
+                  () -> verifier.verify(artifactPath, bundle, options));
+          Assertions.assertEquals("No matching subject found in DSSE payload", pathEx.getMessage());
+
+          var digestEx =
+              Assertions.assertThrows(
+                  KeylessVerificationException.class,
+                  () -> verifier.verify(sha256Digest, bundle, options));
+          Assertions.assertEquals(
+              "No matching subject found in DSSE payload", digestEx.getMessage());
+        });
+
+    // Rekor v1 dsse:0.0.1 with sha512-only subject (P-384 + SHA-384 PAE signature)
+    verifySyntheticP384(
+        tempDir.resolve("rekor-v1-sha512"),
+        false,
+        true,
+        artifactBytes,
+        String.format(
+            Locale.ROOT,
+            """
+            [{"name": "artifact.txt", "digest": {"sha512": "%s"}}]
+            """,
+            Hex.toHexString(sha512Digest)),
+        (verifier, artifactPath, bundle, options) -> {
+          verifier.verify(artifactPath, bundle, options);
+          verifier.verify(sha512Digest, bundle, options);
+        });
+
+    // Legacy Rekor v1 dsse:0.0.1 signed with P-384 + SHA-256 PAE signature (sigstore-go compat)
+    verifySyntheticP384(
+        tempDir.resolve("rekor-v1-legacy-sha256-sig"),
+        false,
+        true,
+        artifactBytes,
+        String.format(
+            Locale.ROOT,
+            """
+            [{"name": "artifact.txt", "digest": {"sha256": "%s"}}]
+            """,
+            Hex.toHexString(sha256Digest)),
+        "SHA256withECDSA",
+        (verifier, artifactPath, bundle, options) -> {
+          verifier.verify(artifactPath, bundle, options);
+          verifier.verify(sha256Digest, bundle, options);
+        });
+
+    // Rekor v2 hashedrekord:0.0.2 must NOT fall back to SHA-256 for a P-384 PAE signature
+    verifySyntheticP384(
+        tempDir.resolve("rekor-v2-sha256-sig-rejected"),
+        true,
+        true,
+        artifactBytes,
+        String.format(
+            Locale.ROOT,
+            """
+            [{"name": "artifact.txt", "digest": {"sha256": "%s"}}]
+            """,
+            Hex.toHexString(sha256Digest)),
+        "SHA256withECDSA",
+        (verifier, artifactPath, bundle, options) -> {
+          var ex =
+              Assertions.assertThrows(
+                  KeylessVerificationException.class,
+                  () -> verifier.verify(artifactPath, bundle, options));
+          Assertions.assertEquals("DSSE signature was not valid", ex.getMessage());
+        });
+
+    // supported algorithm mismatch
+    verifySyntheticP384(
+        tempDir.resolve("mismatch"),
+        true,
+        true,
+        artifactBytes,
+        String.format(
+            Locale.ROOT,
+            """
+            [{"name": "artifact.txt", "digest": {"sha384": "%s"}}]
+            """,
+            wrongSha384Hex),
+        (verifier, artifactPath, bundle, options) -> {
+          var ex =
+              Assertions.assertThrows(
+                  KeylessVerificationException.class,
+                  () -> verifier.verify(artifactPath, bundle, options));
+          Assertions.assertEquals("No matching subject found in DSSE payload", ex.getMessage());
+        });
+
+    // unsupported-only subject
+    verifySyntheticP384(
+        tempDir.resolve("unsupported"),
+        true,
+        true,
+        artifactBytes,
+        """
+        [{"name": "artifact.txt", "digest": {"md5": "00000000000000000000000000000000"}}]
+        """,
+        (verifier, artifactPath, bundle, options) -> {
+          var ex =
+              Assertions.assertThrows(
+                  KeylessVerificationException.class,
+                  () -> verifier.verify(artifactPath, bundle, options));
+          Assertions.assertEquals("No matching subject found in DSSE payload", ex.getMessage());
+
+          var digestEx =
+              Assertions.assertThrows(
+                  KeylessVerificationException.class,
+                  () -> verifier.verify(sha256Digest, bundle, options));
+          Assertions.assertEquals(
+              "No matching subject found in DSSE payload", digestEx.getMessage());
+        });
+  }
+
+  @FunctionalInterface
+  private interface SyntheticVerifierCheck {
+    void check(
+        KeylessVerifier verifier, Path artifactPath, Bundle bundle, VerificationOptions options)
+        throws Exception;
+  }
+
   private static void verifySyntheticP384EndToEnd(Path tempDir, boolean rekorV2, boolean dsse)
+      throws Exception {
+    byte[] artifactBytes = "ecdsa p-384 test artifact\n".getBytes(StandardCharsets.UTF_8);
+    byte[] sha384Digest = Hashing.sha384().hashBytes(artifactBytes).asBytes();
+    byte[] sha256Digest = Hashing.sha256().hashBytes(artifactBytes).asBytes();
+    String subjectsJson =
+        String.format(
+            Locale.ROOT,
+            """
+            [{"name": "artifact.txt", "digest": {"sha256": "%s"}}]
+            """,
+            Hex.toHexString(sha256Digest));
+    verifySyntheticP384(
+        tempDir,
+        rekorV2,
+        dsse,
+        artifactBytes,
+        subjectsJson,
+        (verifier, artifactPath, bundle, options) -> {
+          verifier.verify(artifactPath, bundle, options);
+          verifier.verify(dsse ? sha256Digest : sha384Digest, bundle, options);
+
+          byte[] wrongDigest = dsse ? sha384Digest : sha256Digest;
+          var wrongDigestEx =
+              Assertions.assertThrows(
+                  KeylessVerificationException.class,
+                  () -> verifier.verify(wrongDigest, bundle, options));
+          MatcherAssert.assertThat(
+              wrongDigestEx.getMessage(),
+              CoreMatchers.startsWith(
+                  dsse
+                      ? "No matching subject found in DSSE payload"
+                      : "Provided artifact digest does not match digest used for verification"));
+        });
+  }
+
+  private static void verifySyntheticP384(
+      Path tempDir,
+      boolean rekorV2,
+      boolean dsse,
+      byte[] artifactBytes,
+      String subjectsJson,
+      SyntheticVerifierCheck check)
+      throws Exception {
+    verifySyntheticP384(
+        tempDir, rekorV2, dsse, artifactBytes, subjectsJson, "SHA384withECDSA", check);
+  }
+
+  private static void verifySyntheticP384(
+      Path tempDir,
+      boolean rekorV2,
+      boolean dsse,
+      byte[] artifactBytes,
+      String subjectsJson,
+      String artifactSigAlg,
+      SyntheticVerifierCheck check)
       throws Exception {
     Security.addProvider(new BouncyCastleProvider());
     var kpg = KeyPairGenerator.getInstance("EC");
@@ -1231,12 +1603,12 @@ public class KeylessVerifierTest {
                     .build(
                         new JcaContentSignerBuilder("SHA384withECDSA").build(caKp.getPrivate())));
 
-    // Artifact and SHA-384 signature (either direct messageSignature or in-toto DSSE envelope)
-    byte[] artifactBytes = "ecdsa p-384 test artifact\n".getBytes(StandardCharsets.UTF_8);
+    // Artifact and signature (either direct messageSignature or in-toto DSSE envelope)
+    Files.createDirectories(tempDir);
     Path artifactPath = tempDir.resolve("artifact.txt");
     Files.write(artifactPath, artifactBytes);
     byte[] sha384Digest = Hashing.sha384().hashBytes(artifactBytes).asBytes();
-    Signature artifactSigner = Signature.getInstance("SHA384withECDSA");
+    Signature artifactSigner = Signature.getInstance(artifactSigAlg);
     artifactSigner.initSign(leafKp.getPrivate());
 
     byte[] logEntryDigest;
@@ -1244,9 +1616,17 @@ public class KeylessVerifierTest {
     Bundle.DsseEnvelope dsseEnvelope = null;
     if (dsse) {
       String statementJson =
-          "{\"_type\":\"https://in-toto.io/Statement/v1\",\"subject\":[{\"name\":\"artifact.txt\",\"digest\":{\"sha384\":\""
-              + Hex.toHexString(sha384Digest)
-              + "\"}}],\"predicateType\":\"https://example.com/predicate/v1\",\"predicate\":{}}";
+          String.format(
+              Locale.ROOT,
+              """
+              {
+                "_type": "https://in-toto.io/Statement/v1",
+                "subject": %s,
+                "predicateType": "https://example.com/predicate/v1",
+                "predicate": {}
+              }
+              """,
+              subjectsJson);
       byte[] payloadBytes = statementJson.getBytes(StandardCharsets.UTF_8);
       var unsignedEnvelope =
           ImmutableDsseEnvelope.builder()
@@ -1291,7 +1671,7 @@ public class KeylessVerifierTest {
             .build();
 
     byte[] canonicalBodyBytes;
-    if (!rekorV2) {
+    if (!rekorV2 && !dsse) {
       canonicalBodyBytes =
           HashedRekordRequest.newHashedRekordRequest(
                   sha384Digest,
@@ -1300,6 +1680,44 @@ public class KeylessVerifierTest {
                   artifactSig)
               .toJsonPayload()
               .getBytes(StandardCharsets.UTF_8);
+    } else if (!rekorV2) {
+      String payloadSha256Hex =
+          Hex.toHexString(Hashing.sha256().hashBytes(dsseEnvelope.getPayload()).asBytes());
+      String envelopeJson =
+          String.format(
+              Locale.ROOT,
+              """
+              {
+                "payloadType": "%s",
+                "payload": "%s",
+                "signatures": [{"sig": "%s"}]
+              }
+              """,
+              dsseEnvelope.getPayloadType(),
+              Base64.getEncoder().encodeToString(dsseEnvelope.getPayload()),
+              Base64.getEncoder().encodeToString(artifactSig));
+      String envelopeSha256Hex =
+          Hex.toHexString(
+              Hashing.sha256().hashString(envelopeJson, StandardCharsets.UTF_8).asBytes());
+      String bodyJson =
+          String.format(
+              Locale.ROOT,
+              """
+              {
+                "apiVersion": "0.0.1",
+                "kind": "dsse",
+                "spec": {
+                  "envelopeHash": {"algorithm": "sha256", "value": "%s"},
+                  "payloadHash": {"algorithm": "sha256", "value": "%s"},
+                  "signatures": [{"signature": "%s", "verifier": "%s"}]
+                }
+              }
+              """,
+              envelopeSha256Hex,
+              payloadSha256Hex,
+              Base64.getEncoder().encodeToString(artifactSig),
+              Base64.getEncoder().encodeToString(Certificates.toPemBytes(leafCert)));
+      canonicalBodyBytes = bodyJson.getBytes(StandardCharsets.UTF_8);
     } else {
       var hrV2 =
           HashedRekordLogEntryV002.newBuilder()
@@ -1501,20 +1919,7 @@ public class KeylessVerifierTest {
             .build();
 
     var bundle = bundleBuilder.build();
-    verifier.verify(artifactPath, bundle, options);
-    verifier.verify(sha384Digest, bundle, options);
-
-    byte[] sha256Digest = Hashing.sha256().hashBytes(artifactBytes).asBytes();
-    var wrongDigestEx =
-        Assertions.assertThrows(
-            KeylessVerificationException.class,
-            () -> verifier.verify(sha256Digest, bundle, options));
-    MatcherAssert.assertThat(
-        wrongDigestEx.getMessage(),
-        CoreMatchers.startsWith(
-            dsse
-                ? "Provided artifact digest does not match any subject sha384 digests in DSSE payload"
-                : "Provided artifact digest does not match digest used for verification"));
+    check.check(verifier, artifactPath, bundle, options);
   }
 
   // A real SLSA build-provenance attestation from a GitHub *private* repository: no
@@ -1583,10 +1988,7 @@ public class KeylessVerifierTest {
         Assertions.assertThrows(
             KeylessVerificationException.class,
             () -> verifier.verify(badArtifactDigest, bundle, options));
-    MatcherAssert.assertThat(
-        ex.getMessage(),
-        CoreMatchers.startsWith(
-            "Provided artifact digest does not match any subject sha256 digests in DSSE payload"));
+    Assertions.assertEquals("No matching subject found in DSSE payload", ex.getMessage());
   }
 
   // A private-deployment policy: neither a transparency-log entry nor an SCT is required.

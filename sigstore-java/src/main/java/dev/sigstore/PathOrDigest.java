@@ -17,12 +17,17 @@ package dev.sigstore;
 
 import com.google.common.base.Preconditions;
 import com.google.common.hash.HashCode;
-import com.google.common.io.MoreFiles;
+import com.google.common.hash.HashingInputStream;
+import com.google.common.io.ByteStreams;
 import dev.sigstore.encryption.Hashers;
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.file.AccessMode;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.EnumMap;
+import java.util.Map;
+import java.util.Set;
 import javax.annotation.Nullable;
 
 final class PathOrDigest {
@@ -46,6 +51,10 @@ final class PathOrDigest {
     return new PathOrDigest(null, HashCode.fromBytes(digest));
   }
 
+  boolean isPath() {
+    return path != null;
+  }
+
   void checkReadable() throws KeylessVerificationException {
     if (path == null) {
       return;
@@ -61,15 +70,47 @@ final class PathOrDigest {
     }
   }
 
+  HashCode getDigest() {
+    if (digest == null) {
+      throw new IllegalStateException("No precomputed digest present");
+    }
+    return digest;
+  }
+
   HashCode getDigest(AlgorithmRegistry.HashAlgorithm hashAlgorithm)
       throws KeylessVerificationException {
     if (digest != null) {
       return digest;
     }
-    try {
-      return MoreFiles.asByteSource(path).hash(Hashers.from(hashAlgorithm));
+    return getDigests(Set.of(hashAlgorithm)).get(hashAlgorithm);
+  }
+
+  Map<AlgorithmRegistry.HashAlgorithm, HashCode> getDigests(
+      Set<AlgorithmRegistry.HashAlgorithm> algorithms) throws KeylessVerificationException {
+    if (path == null) {
+      throw new IllegalStateException("Can only compute digests for paths");
+    }
+    if (algorithms.isEmpty()) {
+      return Map.of();
+    }
+    Map<AlgorithmRegistry.HashAlgorithm, HashingInputStream> streams =
+        new EnumMap<>(AlgorithmRegistry.HashAlgorithm.class);
+    try (InputStream raw = Files.newInputStream(path)) {
+      InputStream in = raw;
+      for (var algorithm : algorithms) {
+        var hashingStream = new HashingInputStream(Hashers.from(algorithm), in);
+        streams.put(algorithm, hashingStream);
+        in = hashingStream;
+      }
+      ByteStreams.exhaust(in);
     } catch (IOException ex) {
       throw new KeylessVerificationException("Could not hash artifact: " + path, ex);
     }
+    Map<AlgorithmRegistry.HashAlgorithm, HashCode> results =
+        new EnumMap<>(AlgorithmRegistry.HashAlgorithm.class);
+    for (var entry : streams.entrySet()) {
+      results.put(entry.getKey(), entry.getValue().hash());
+    }
+    return results;
   }
 }
