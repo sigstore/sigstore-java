@@ -520,6 +520,12 @@ public class KeylessVerifierTest {
             "bundle.dsse.mismatched-signature.sigstore",
             "Provided DSSE signature materials are inconsistent with DSSE log entry"),
         Arguments.arguments(
+            "bundle.dsse.mismatched-certificate.sigstore",
+            "Certificate in DSSE log entry does not match certificate in bundle"),
+        Arguments.arguments(
+            "bundle.dsse.public-key-verifier.sigstore",
+            "Could not parse certificate from DSSE log entry verifier"),
+        Arguments.arguments(
             "bundle.dsse.rekor-v2.bad-signature.sigstore", "DSSE signature was not valid"),
         Arguments.arguments(
             "bundle.dsse.rekor-v2.mismatched-envelope.sigstore",
@@ -552,6 +558,53 @@ public class KeylessVerifierTest {
                     Bundle.from(new StringReader(bundleFile)),
                     VerificationOptions.empty()));
     Assertions.assertEquals(expectedError, ex.getMessage());
+  }
+
+  @Test
+  public void testVerify_dsseBundleMissingVerifier_rekorV1() throws Exception {
+    var ex = verifyDsseWithVerifier(null);
+    Assertions.assertEquals("DSSE log entry is missing a verifier", ex.getMessage());
+  }
+
+  @Test
+  public void testVerify_dsseBundleInvalidBase64Verifier_rekorV1() throws Exception {
+    var ex = verifyDsseWithVerifier("not_base64!");
+    Assertions.assertEquals(
+        "Could not parse certificate from DSSE log entry verifier", ex.getMessage());
+    Assertions.assertInstanceOf(IllegalArgumentException.class, ex.getCause());
+  }
+
+  private static KeylessVerificationException verifyDsseWithVerifier(String verifierValue)
+      throws Exception {
+    var originalBundleFile =
+        Resources.toString(
+            Resources.getResource("dev/sigstore/samples/bundles/bundle.dsse.sigstore"),
+            StandardCharsets.UTF_8);
+
+    var bundle = Bundle.from(new StringReader(originalBundleFile));
+    var canonicalizedBodyB64 = bundle.getEntries().get(0).getBody();
+    var decodedJson =
+        new String(Base64.getDecoder().decode(canonicalizedBodyB64), StandardCharsets.UTF_8);
+
+    var root = JsonParser.parseString(decodedJson).getAsJsonObject();
+    var sig = root.getAsJsonObject("spec").getAsJsonArray("signatures").get(0).getAsJsonObject();
+    if (verifierValue == null) {
+      sig.remove("verifier");
+    } else {
+      sig.addProperty("verifier", verifierValue);
+    }
+    var modifiedB64 =
+        Base64.getEncoder().encodeToString(root.toString().getBytes(StandardCharsets.UTF_8));
+    var modifiedBundleFile = originalBundleFile.replace(canonicalizedBodyB64, modifiedB64);
+
+    var artifact = Resources.getResource("dev/sigstore/samples/bundles/artifact.txt").getPath();
+    return Assertions.assertThrows(
+        KeylessVerificationException.class,
+        () ->
+            publicVerifier.verify(
+                Path.of(artifact),
+                Bundle.from(new StringReader(modifiedBundleFile)),
+                VerificationOptions.empty()));
   }
 
   @Test
