@@ -10,6 +10,25 @@ All versions prior to 1.0.0 are untracked
 
 ## [Unreleased]
 
+# [3.0.0-rc1] - 2026-12-23
+
+## Added
+- Publish `sigstore-tuf` (along with `sigstore-common` and `sigstore-http`) as standalone Maven artifacts: https://github.com/sigstore/sigstore-java/pull/1288, https://github.com/sigstore/sigstore-java/pull/1289, https://github.com/sigstore/sigstore-java/pull/1330
+- Support ECDSA P-384 and P-521 keys in verification and ECDSA P-384 and ML-DSA keys in `sigstore-tuf`: https://github.com/sigstore/sigstore-java/pull/1357, https://github.com/sigstore/sigstore-java/pull/1365, https://github.com/sigstore/sigstore-java/pull/1366, https://github.com/sigstore/sigstore-java/pull/1369
+- Match DSSE in-toto subject digests across SHA-256, SHA-384, and SHA-512 instead of requiring the signing key's hash algorithm: https://github.com/sigstore/sigstore-java/pull/1378
+- Accept signing configs without a TSA config and allow skipping OIDC token verification in `WebOidcClient` / `OidcClients`: https://github.com/sigstore/sigstore-java/pull/1362, https://github.com/sigstore/sigstore-java/pull/1364
+
+## Changed
+- `sigstore-tuf` is no longer a transitive compile dependency of `sigstore-java`; `SigstoreTufClient` moved to `dev.sigstore.trustroot.tuf` (using `TufRootProvider` and requiring an explicit `tufCacheLocation` for standalone mirrors), and `JsonParseException` moved to `dev.sigstore.common.json`: https://github.com/sigstore/sigstore-java/pull/1288, https://github.com/sigstore/sigstore-java/pull/1289, https://github.com/sigstore/sigstore-java/pull/1372, https://github.com/sigstore/sigstore-java/pull/1374, https://github.com/sigstore/sigstore-java/pull/1377
+- Trust root and signing config parsing now require `validFor.start` and throw `SigstoreConfigurationException` if missing: https://github.com/sigstore/sigstore-java/pull/1371
+
+## Fixed
+- Support `Path` inputs on non-default `FileSystem`s (e.g., `zipfs`) in `KeylessSigner` and `KeylessVerifier`: https://github.com/sigstore/sigstore-java/pull/1383, https://github.com/sigstore/sigstore-java/pull/1385
+- Compute DSSE PAE from raw bytes and ignore empty-string SETs in bundles: https://github.com/sigstore/sigstore-java/pull/1333, https://github.com/sigstore/sigstore-java/pull/1391
+- Fix TUF partial-refresh staleness, metadata expiry checks, and corrupt-cache recovery: https://github.com/sigstore/sigstore-java/pull/1358, https://github.com/sigstore/sigstore-java/pull/1360
+- Validate Fulcio certificate chains at verified signing time(s) and enforce Fulcio X.509 certificate profile checks: https://github.com/sigstore/sigstore-java/pull/1346, https://github.com/sigstore/sigstore-java/pull/1389
+- Verify Rekor v1 `dsse:0.0.1` entry certificates match the bundle leaf certificate and validate full EC curve parameters: https://github.com/sigstore/sigstore-java/pull/1363, https://github.com/sigstore/sigstore-java/pull/1386
+
 # [2.4.0] - 2026-10-21
 
 ## Fixed
