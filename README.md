@@ -106,7 +106,7 @@ $ "my-favorite-browser" ./sigstore-java/build/docs/javadoc/index.html
 ```
 
 ## Distribution
-Sigstore Java and Sigstore Maven Plugin are signed with both PGP and sigstore.
+`sigstore-(java|common|http|tuf|maven-plugin)` are signed with both PGP and sigstore.
 
 #### PGP
 | Version Range | Key Id | 
@@ -117,7 +117,7 @@ Sigstore Java and Sigstore Maven Plugin are signed with both PGP and sigstore.
 #### Sigstore
 | Version Range | Issuer | Signer Id |
 | ------------- | --------- | ------ |
-| 1.0.0 - 2.X.X | https://token.actions.githubusercontent.com | https://github.com/sigstore/sigstore-java/.github/workflows/release-sigstore-java-from-tag.yaml@refs/tags/X.X.X |
+| 1.0.0 - 2.X.X | https://token.actions.githubusercontent.com | https://github.com/sigstore/sigstore-java/.github/workflows/release-sigstore-java-from-tag.yaml@refs/tags/vX.X.X |
 
 ## Building locally
 
