@@ -14,7 +14,7 @@ dependencies {
     implementation("de.thetaphi.forbiddenapis:de.thetaphi.forbiddenapis.gradle.plugin:3.11")
     implementation("org.jetbrains.dokka-javadoc:org.jetbrains.dokka-javadoc.gradle.plugin:2.2.0")
     implementation("net.ltgt.errorprone:net.ltgt.errorprone.gradle.plugin:5.1.1")
-    implementation("dev.sigstore:sigstore-gradle-sign-plugin:2.4.0")
+    implementation("dev.sigstore:sigstore-gradle-sign-plugin:3.0.0-rc1")
     implementation("com.gradle.plugin-publish:com.gradle.plugin-publish.gradle.plugin:2.2.1")
     implementation("com.gradleup.nmcp:com.gradleup.nmcp.gradle.plugin:1.6.2")
 }
