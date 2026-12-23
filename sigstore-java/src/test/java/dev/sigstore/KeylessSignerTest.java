@@ -23,12 +23,17 @@ import dev.sigstore.testing.matchers.ByteArrayListMatcher;
 import dev.sigstore.testkit.annotations.EnabledIfOidcExists;
 import dev.sigstore.testkit.annotations.OidcProviderType;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.FileSystems;
 import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipOutputStream;
 import org.bouncycastle.util.encoders.Hex;
 import org.hamcrest.CoreMatchers;
 import org.hamcrest.MatcherAssert;
@@ -94,6 +99,33 @@ public class KeylessSignerTest {
       signingResultsMap.put(artifacts.get(i), signingResults.get(i));
     }
     Assertions.assertEquals(signingResultsMap, signer.signFiles(artifacts));
+  }
+
+  @Test
+  public void sign_files_zipFs(@TempDir Path tempDir) throws Exception {
+    Path zipPath = tempDir.resolve("artifacts.zip");
+    try (var zos = new ZipOutputStream(Files.newOutputStream(zipPath))) {
+      for (int i = 0; i < artifacts.size(); i++) {
+        zos.putNextEntry(new ZipEntry("artifact" + i + ".e2e"));
+        zos.write(Files.readAllBytes(artifacts.get(i)));
+        zos.closeEntry();
+      }
+    }
+    try (var zipFs = FileSystems.newFileSystem(zipPath, (ClassLoader) null)) {
+      Path zipArtifact0 = zipFs.getPath("/artifact0.e2e");
+      Path zipArtifact1 = zipFs.getPath("/artifact1.e2e");
+
+      Assertions.assertEquals(signingResults.get(0), signer.signFile(zipArtifact0));
+      Assertions.assertEquals(
+          Map.of(zipArtifact0, signingResults.get(0), zipArtifact1, signingResults.get(1)),
+          signer.signFiles(List.of(zipArtifact0, zipArtifact1)));
+
+      Path missing = zipFs.getPath("/does-not-exist.e2e");
+      var ex =
+          Assertions.assertThrows(KeylessSignerException.class, () -> signer.signFile(missing));
+      Assertions.assertEquals("Failed to hash artifact " + missing, ex.getMessage());
+      Assertions.assertInstanceOf(NoSuchFileException.class, ex.getCause());
+    }
   }
 
   @Test
