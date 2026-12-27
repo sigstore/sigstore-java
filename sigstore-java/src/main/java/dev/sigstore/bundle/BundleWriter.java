@@ -58,7 +58,9 @@ class BundleWriter {
       List<String> missingFields = BundleVerifier.findMissingFields(bundle);
       // TODO(#1018): Update handling of integrated_time once it becomes an optional field
       // integrated_time is a required field in the Bundle spec
-      missingFields.removeIf(f -> f.endsWith("integrated_time"));
+      // log_index can legitimately be 0 (first entry of a transparency log, tree size 1),
+      // but protobuf int fields default to 0 and are reported as unset by hasField checks.
+      missingFields.removeIf(f -> f.endsWith("integrated_time") || f.endsWith("log_index"));
       if (!missingFields.isEmpty()) {
         throw new IllegalStateException(
             "Some of the fields were not initialized: "
